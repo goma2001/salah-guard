@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- أقل سياسات ممكنة: لا سياسات إطلاقًا. الغرض الوحيد أن وجود مسؤول
+     جهاز نشط يمنع حذف التطبيق حتى يُلغى تفعيله. -->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies />
+</device-admin>

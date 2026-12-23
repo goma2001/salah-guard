@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:layoutDirection="rtl"
+    android:orientation="vertical"
+    android:padding="16dp">
+    <TextView android:id="@+id/widget_title"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="حارس الصلاة" android:textColor="#E8C766" android:textSize="13sp"
+        android:textStyle="bold" android:maxLines="1"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10sp"
+        android:autoSizeMaxTextSize="13sp" />
+    <TextView android:id="@+id/widget_next"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="الصلاة القادمة" android:textColor="#FFFFFF" android:textSize="22sp"
+        android:textStyle="bold" android:layout_marginTop="4dp" android:maxLines="2"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="15sp" android:autoSizeMaxTextSize="22sp" />
+    <TextView android:id="@+id/widget_countdown"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="" android:textColor="#FFFFFF" android:textSize="17sp"
+        android:layout_marginTop="2dp" android:maxLines="1"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp"
+        android:autoSizeMaxTextSize="17sp" />
+    <TextView android:id="@+id/widget_status"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="" android:textColor="#CDE3D8" android:textSize="13sp"
+        android:layout_marginTop="4dp" android:maxLines="3" />
+</LinearLayout>

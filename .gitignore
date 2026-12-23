@@ -1,0 +1,30 @@
+# ملفات بناء
+.gradle/
+.kotlin/
+build/
+app/build/
+out/
+captures/
+
+# إعدادات محلية
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# مفاتيح التوقيع والأسرار — لا تُرفع أبدًا
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystores/
+
+# ملفات APK تذهب إلى GitHub Releases لا إلى الريبو
+releases/*.apk
+*.apk
+*.aab
+
+# نسخ احتياطية شخصية
+salah-guard-backup*.json
