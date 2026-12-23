@@ -134,6 +134,22 @@ class AlarmReceiver : BroadcastReceiver() {
                         context, "صلاة التراويح",
                         "وقت التراويح في رمضان. صلِّ ما تيسّر ولو ركعتين."
                     )
+                    "SUHOOR" -> if (Store.suhoorReminder(context)) Notif.reminder(
+                        context, "وقت السحور",
+                        "باقي ساعة على الفجر. تسحّروا فإن في السحور بركة."
+                    )
+                    "IFTAR" -> if (Store.iftarReminder(context)) Notif.reminder(
+                        context, "قرب الإفطار",
+                        "باقي عشر دقائق على أذان المغرب. ادعُ لنفسك ولأهلك، فللصائم دعوة لا تُرد."
+                    )
+                    "TAHAJJUD" -> if (Store.tahajjudReminder(context)) Notif.reminder(
+                        context, "صلاة التهجد",
+                        "باقي ساعة ونصف على الفجر. ركعات في جوف الليل ولو قليلة."
+                    )
+                    "LAST_TEN" -> if (Store.lastTenReminder(context)) Notif.reminder(
+                        context, "ليلة وترية من العشر الأواخر",
+                        "الليلة من الليالي الوترية. تحرَّ ليلة القدر بالصلاة والدعاء: اللهم إنك عفو تحب العفو فاعف عني."
+                    )
                 }
                 Scheduler.scheduleAll(context)
             }
@@ -170,7 +186,8 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
                 if (!done && existing == null) {
                     if (!Store.sessionLockEnabled(context, prayerKey)) {
-                        // القفل معطّل لهذه الصلاة من الإعدادات: تنبيه فقط دون قفل
+                        // القفل معطّل لهذه الصلاة من الإعدادات: تنبيه وأذان دون قفل
+                        AdhanPlayer.play(context, prayerKey)
                         Notif.reminder(
                             context,
                             "حان وقت صلاة ${Store.sessionTitle(prayerKey)}",
@@ -178,9 +195,11 @@ class AlarmReceiver : BroadcastReceiver() {
                         )
                     } else {
                         Store.startSession(context, dateKey, prayerKey, now)
+                        MosqueMode.onSessionStart(context)
+                        AdhanPlayer.play(context, prayerKey)
                         // منبّه إيقاظ متدرج للفجر ولجلسة الظهر+العصر
                         if (Store.wakeAlarm(context) &&
-                            (prayerKey == "FAJR" || prayerKey == "DHUHR_ASR")
+                            (prayerKey == "FAJR" || CombineLogic.isCombinedKey(prayerKey))
                         ) {
                             Store.setWakePending(context, true)
                         }
@@ -300,11 +319,8 @@ class AlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun sessionPrayers(key: String): List<Prayer> = when (key) {
-        "DHUHR_ASR" -> listOf(Prayer.DHUHR, Prayer.ASR)
-        "TEST" -> emptyList()
-        else -> Prayer.values().filter { it.name == key }
-    }
+    private fun sessionPrayers(key: String): List<Prayer> =
+        CombineLogic.prayersOf(key)
 
     private fun launchLock(context: Context) {
         try {
@@ -379,6 +395,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
             }
             Notif.ACTION_AWAKE -> {
                 Store.setWakePending(context, false)
+                GuardService.start(context)
+                Notif.refreshLive(context)
+            }
+            Notif.ACTION_STOP_ADHAN -> {
+                AdhanPlayer.stop()
                 GuardService.start(context)
                 Notif.refreshLive(context)
             }

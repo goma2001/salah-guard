@@ -67,6 +67,9 @@ class MainActivity : Activity() {
     private var updateBusy = false
     private var updateStatus = ""
 
+    // صلاة يُختار لها ملف صوت أذان الآن (ALL = صوت واحد للكل)
+    private var pendingAdhanKey = "ALL"
+
     private val ticker = object : Runnable {
         override fun run() {
             updateHomeCountdown()
@@ -392,12 +395,14 @@ class MainActivity : Activity() {
                 Ui.text(this, "المتبقي على الأذان", 13f, Ui.ON_DARK_MUTED, gravity = Gravity.CENTER),
                 Ui.matchWrap()
             )
-            if (key == "DHUHR_ASR") {
+            if (CombineLogic.isCombinedKey(key)) {
+                val pair = CombineLogic.prayersOf(key)
                 hero.addView(Ui.spacer(this, 8))
                 hero.addView(
                     Ui.text(
                         this,
-                        "وضع الدوام الليلي: الظهر يُصلّى مع العصر، والمنبّه يوقظك عند العصر.",
+                        "جمع اخترته: ${pair[0].arabic} يُصلّى مع ${pair[1].arabic}، " +
+                            "والإيقاظ والقفل عند ${pair[1].arabic} فقط.",
                         14f, Ui.GOLD_LIGHT, gravity = Gravity.CENTER
                     ),
                     Ui.matchWrap()
@@ -407,7 +412,7 @@ class MainActivity : Activity() {
                 hero.addView(Ui.spacer(this, 6))
                 hero.addView(
                     Ui.text(
-                        this, "رمضان مبارك — العشاء بعد المغرب بـ120 دقيقة (أم القرى).",
+                        this, "رمضان مبارك — ${Notif.ramadanCountdownText(this)}",
                         14f, Ui.GOLD_LIGHT, gravity = Gravity.CENTER
                     ),
                     Ui.matchWrap()
@@ -424,8 +429,8 @@ class MainActivity : Activity() {
         for (p in Prayer.values()) {
             val t = times.of(p)
             val done = Store.isDone(this, today, p)
-            val isNext = next != null && next.first == p.name ||
-                (next != null && next.first == "DHUHR_ASR" && p == Prayer.ASR)
+            val isNext = next != null &&
+                CombineLogic.secondPrayer(next.first) == p
             val cell = Ui.column(this, 6)
             cell.gravity = Gravity.CENTER_HORIZONTAL
             cell.minimumHeight = Ui.dp(this, 92)
@@ -451,7 +456,7 @@ class MainActivity : Activity() {
                 Ui.matchWrap()
             )
             val status = DayLogic.status(
-                today, p, times, Store.nightMode(this), Store.firstRunAt(this),
+                today, p, times, Store.combinePair(this), Store.firstRunAt(this),
                 done,
                 active != null && active.dateKey == today.toString() && p in active.prayers,
                 Store.lockEnabled(this, p),
@@ -462,7 +467,7 @@ class MainActivity : Activity() {
                 DayLogic.Status.DONE -> "تمت"
                 DayLogic.Status.BEFORE_ACTIVATION -> "—"
                 DayLogic.Status.ACTIVE -> "جارية"
-                DayLogic.Status.WITH_ASR -> "مع العصر"
+                DayLogic.Status.COMBINED -> "مع ${Store.combinePair(this)?.second?.arabic ?: "التانية"}"
                 DayLogic.Status.NO_LOCK -> "بلا قفل"
                 DayLogic.Status.MISSED -> "فاتت"
                 DayLogic.Status.DUE -> "حان وقتها"
@@ -510,11 +515,15 @@ class MainActivity : Activity() {
         stripCard.addView(
             Ui.text(
                 this,
-                "أم القرى — الفجر 18.5°، العشاء بعد المغرب بـ${if (Hijri.isRamadan(today)) 120 else 90} دقيقة، العصر ${if (Store.asrFactor(this) == 2) "الحنفي" else "الشافعي"}.",
+                "${Store.calcMethod(this).arabic} — ${Store.calcMethod(this).describe}، العصر ${if (Store.asrFactor(this) == 2) "الحنفي" else "الشافعي"}.",
                 12.5f, Ui.MUTED
             )
         )
         content.addView(stripCard, Ui.matchWrap())
+
+        buildRamadanCard(today)
+        buildSunnahCard(today)
+        buildFocusHomeCard()
 
         // السلسلة والتحدي والورد
         val stats = Ui.card(this)
@@ -612,6 +621,132 @@ class MainActivity : Activity() {
             content.addView(warn, Ui.matchWrap())
         }
         updateHomeCountdown()
+    }
+
+    /** بطاقة رمضان: عدّاد إفطار/سحور وإمساكية الشهر. */
+    private fun buildRamadanCard(today: LocalDate) {
+        if (!Hijri.isRamadan(today)) return
+        val card = Ui.card(this)
+        card.addView(Ui.sectionTitle(this, "رمضان ${RamadanLogic.hijriDay(today)}"))
+        val countdown = Notif.ramadanCountdownText(this)
+        if (countdown.isNotBlank()) {
+            card.addView(
+                Ui.text(this, countdown, 18f, Ui.GREEN_DARK, bold = true),
+                Ui.matchWrap()
+            )
+            card.addView(Ui.spacer(this, 8))
+        }
+        val times = Store.dayTimes(this, today)
+        card.addView(
+            Ui.text(
+                this,
+                "الإمساك والفجر ${Ui.fmtTime12(times.fajr.hour, times.fajr.minute)} — " +
+                    "الإفطار والمغرب ${Ui.fmtTime12(times.maghrib.hour, times.maghrib.minute)}",
+                15f, Ui.INK
+            ),
+            Ui.matchWrap()
+        )
+        if (RamadanLogic.isLastTen(today)) {
+            card.addView(Ui.spacer(this, 6))
+            card.addView(
+                Ui.text(
+                    this,
+                    if (RamadanLogic.isOddLastTenNight(today)) {
+                        "الليلة وترية من العشر الأواخر — تحرَّ ليلة القدر."
+                    } else {
+                        "أنت في العشر الأواخر — اجتهد ما استطعت."
+                    },
+                    15f, Ui.GOLD_TEXT, bold = true
+                ),
+                Ui.matchWrap()
+            )
+        }
+        card.addView(Ui.spacer(this, 10))
+        val btn = Ui.button(this, "إمساكية رمضان كاملة", Ui.GREEN, Color.WHITE, 15f)
+        btn.minHeight = Ui.dp(this, 52)
+        btn.setOnClickListener { showImsakiyaDialog() }
+        card.addView(btn, Ui.matchWrap())
+        content.addView(card, Ui.matchWrap())
+    }
+
+    private fun showImsakiyaDialog() {
+        val days = RamadanLogic.ramadanDays(LocalDate.now())
+        val sb = StringBuilder()
+        for (day in days) {
+            val t = Store.dayTimes(this, day)
+            sb.append(
+                "${RamadanLogic.hijriDay(day)} رمضان — $day\n" +
+                    "الفجر ${Ui.fmtTime12(t.fajr.hour, t.fajr.minute)} • " +
+                    "المغرب ${Ui.fmtTime12(t.maghrib.hour, t.maghrib.minute)} • " +
+                    "العشاء ${Ui.fmtTime12(t.isha.hour, t.isha.minute)}\n\n"
+            )
+        }
+        val scroll = ScrollView(this)
+        val text = Ui.text(this, sb.toString().trim(), 16f, Ui.INK)
+        text.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 12))
+        scroll.addView(text)
+        AlertDialog.Builder(this)
+            .setTitle("إمساكية رمضان")
+            .setView(scroll)
+            .setPositiveButton("تمام", null)
+            .show()
+    }
+
+    /** بطاقة السنن: تعليم خفيف بضغطة، بلا قفل ولا إزعاج. */
+    private fun buildSunnahCard(today: LocalDate) {
+        if (!Store.sunnahEnabled(this)) return
+        val card = Ui.card(this)
+        val done = Store.sunnahDoneCount(this, today)
+        card.addView(
+            Ui.sectionTitle(this, "السنن اليوم — $done من ${SunnahItem.values().size}")
+        )
+        card.addView(
+            Ui.text(
+                this,
+                "الرواتب والضحى والوتر. علّم على ما صليته، ولا قفل ولا تنبيه عليها.",
+                13.5f, Ui.MUTED
+            ),
+            Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 10))
+        for (item in SunnahItem.values()) {
+            val isDone = Store.isSunnahDone(this, today, item)
+            val chip = Ui.chip(
+                this,
+                "${if (isDone) "✓ " else ""}${item.arabic} — ${item.rakaat}",
+                isDone
+            )
+            chip.setOnClickListener {
+                Store.setSunnahDone(this, today, item, !isDone)
+                if (!isDone) Notif.vibrateShort(this)
+                rebuild()
+            }
+            card.addView(chip, Ui.matchWrap())
+            card.addView(Ui.spacer(this, 8))
+        }
+        content.addView(card, Ui.matchWrap())
+    }
+
+    /** بطاقة وضع التركيز في الرئيسية إن كان يعمل. */
+    private fun buildFocusHomeCard() {
+        if (!Store.focusActive(this)) return
+        val card = Ui.card(this)
+        card.addView(Ui.sectionTitle(this, "وضع التركيز يعمل"))
+        val remain = Store.focusManualRemainingMs(this)
+        card.addView(
+            Ui.text(
+                this,
+                if (remain > 0) {
+                    "جلسة تركيز يدوية: متبقي ${Ui.fmtCountdown(remain)}. " +
+                        "التطبيقات المشتتة مقفولة حتى تنتهي، ولا تُنهى مبكرًا من التطبيق."
+                } else {
+                    "أنت في ساعات تركيزك المجدولة: التطبيقات المشتتة مقفولة الآن."
+                },
+                15f, Ui.INK
+            ),
+            Ui.matchWrap()
+        )
+        content.addView(card, Ui.matchWrap())
     }
 
     private fun statBox(label: String, value: String, sub: String): LinearLayout {
@@ -948,7 +1083,7 @@ class MainActivity : Activity() {
             Ui.matchWrap()
         )
         card.addView(Ui.spacer(this, 12))
-        val shareBtn = Ui.goldButton(this, "مشاركة تقرير الأسبوع", 15f)
+        val shareBtn = Ui.goldButton(this, "ابعت تقريرك لرفيق التزامك", 15f)
         shareBtn.setOnClickListener { shareWeeklyReport(weekDone, weekCounted, fullDays) }
         card.addView(shareBtn, Ui.matchWrap())
         card.addView(Ui.spacer(this, 8))
@@ -1049,6 +1184,8 @@ class MainActivity : Activity() {
             calCard.addView(row, Ui.matchWrap())
         }
         content.addView(calCard, Ui.matchWrap())
+
+        buildYearStats(today)
 
         // آخر 7 أيام بالتفصيل
         val week = Ui.card(this)
@@ -1155,6 +1292,179 @@ class MainActivity : Activity() {
         content.addView(protCard, Ui.matchWrap())
     }
 
+    /** إحصائيات سنة: خريطة التزام 365 يومًا وسلاسل ونسب شهرية وكل صلاة. */
+    private fun buildYearStats(today: LocalDate) {
+        val card = Ui.card(this)
+        card.addView(Ui.sectionTitle(this, "إحصائيات سنة كاملة"))
+        val from = today.minusDays(364)
+        val completeDays = mutableSetOf<LocalDate>()
+        var day = from
+        while (!day.isAfter(today)) {
+            if (Store.dayComplete(this, day)) completeDays.add(day)
+            day = day.plusDays(1)
+        }
+        val longest = StatsLogic.longestStreak(completeDays)
+        val statsRow = Ui.row(this)
+        statsRow.addView(
+            statBox("أطول سلسلة", "$longest", "يوم كامل متتالٍ"), Ui.weight()
+        )
+        statsRow.addView(Ui.hSpacer(this, 10))
+        statsRow.addView(
+            statBox("أيام كاملة", "${completeDays.size}", "في آخر 365 يومًا"),
+            Ui.weight()
+        )
+        card.addView(statsRow, Ui.matchWrap())
+        card.addView(Ui.spacer(this, 14))
+        card.addView(
+            Ui.text(
+                this,
+                "خريطة الالتزام: كل مربع يوم، والأغمق أكمل. مرّر أفقيًا لترى السنة كلها.",
+                13f, Ui.MUTED
+            ),
+            Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 8))
+        // أعمدة أسابيع: 53 عمودًا × 7 أيام، يبدأ من أقدم يوم
+        val heatScroll = HorizontalScrollView(this)
+        heatScroll.isHorizontalScrollBarEnabled = false
+        val heatRow = Ui.row(this)
+        var cursor = from
+        while (!cursor.isAfter(today)) {
+            val col = Ui.column(this, 0)
+            for (i in 0 until 7) {
+                val date = cursor.plusDays(i.toLong())
+                val cell = View(this)
+                val size = Ui.dp(this, 13)
+                val lp = LinearLayout.LayoutParams(size, size)
+                lp.bottomMargin = Ui.dp(this, 3)
+                lp.marginEnd = Ui.dp(this, 3)
+                cell.layoutParams = lp
+                cell.background = if (date.isAfter(today)) {
+                    Ui.rounded(Ui.BG, 3, this, Ui.BORDER)
+                } else {
+                    val counted = Store.countedCount(this, date)
+                    val done = Store.dayDoneCount(this, date)
+                    val ratio = if (counted > 0) done.toFloat() / counted else -1f
+                    when {
+                        counted == 0 -> Ui.rounded(Ui.BG, 3, this, Ui.BORDER)
+                        ratio >= 1f -> Ui.gradient(
+                            intArrayOf(Ui.GREEN, Ui.GREEN_DARK), 3, this
+                        )
+                        ratio >= 0.8f -> Ui.rounded(blend(Ui.GREEN, Ui.CARD, 0.35f), 3, this)
+                        ratio >= 0.6f -> Ui.rounded(blend(Ui.GREEN, Ui.CARD, 0.55f), 3, this)
+                        done >= 1 -> Ui.rounded(blend(Ui.GOLD, Ui.CARD, 0.6f), 3, this)
+                        else -> Ui.rounded(Ui.BG, 3, this, Ui.BORDER)
+                    }
+                }
+                col.addView(cell)
+            }
+            heatRow.addView(col)
+            cursor = cursor.plusDays(7)
+        }
+        heatScroll.addView(heatRow)
+        card.addView(heatScroll, Ui.matchWrap())
+        card.addView(Ui.spacer(this, 14))
+
+        // نسبة كل شهر من آخر 12 شهرًا
+        card.addView(
+            Ui.text(this, "نسبة كل شهر", 16f, Ui.INK, bold = true), Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 8))
+        val monthFmt = DateTimeFormatter.ofPattern("MMMM yyyy", Locale("ar"))
+        for ((ym, done, counted) in StatsLogic.monthlyRatios(
+            today, 12,
+            { d -> Store.dayDoneCount(this, d) },
+            { d -> if (d == today) Store.dueCountedCount(this, d)
+                else Store.countedCount(this, d) }
+        )) {
+            val pct = if (counted > 0) done * 100 / counted else -1
+            card.addView(
+                Ui.text(
+                    this,
+                    if (pct >= 0) {
+                        "${ym.format(monthFmt)}: $pct% ($done من $counted)"
+                    } else {
+                        "${ym.format(monthFmt)}: لا بيانات"
+                    },
+                    14.5f, Ui.INK
+                ),
+                Ui.matchWrap()
+            )
+            card.addView(Ui.spacer(this, 4))
+            if (pct >= 0) {
+                card.addView(
+                    Ui.progressBar(this, pct / 100f, Ui.GREEN, 8), Ui.matchWrap()
+                )
+                card.addView(Ui.spacer(this, 8))
+            }
+        }
+
+        // أفضل وأضعف صلاة في السنة
+        val rates = StatsLogic.prayerRates(
+            from, today,
+            { d, p -> Store.isDone(this, d, p) },
+            { d, p ->
+                !Store.isBeforeActivation(this, d, p) &&
+                    (d.isBefore(today) || Store.isDone(this, d, p) ||
+                        !DayLogic.sessionTime(
+                            p, Store.dayTimes(this, d), Store.combinePair(this)
+                        ).isAfter(LocalDateTime.now()))
+            }
+        ).filter { it.third > 0 }
+        if (rates.isNotEmpty()) {
+            card.addView(Ui.spacer(this, 6))
+            card.addView(
+                Ui.text(this, "نسبة كل صلاة في السنة", 16f, Ui.INK, bold = true),
+                Ui.matchWrap()
+            )
+            card.addView(Ui.spacer(this, 8))
+            for ((p, done, due) in rates) {
+                val pct = done * 100 / due
+                card.addView(
+                    Ui.text(
+                        this, "${p.arabic}: $pct% ($done من $due)",
+                        14.5f, Ui.INK
+                    ),
+                    Ui.matchWrap()
+                )
+                card.addView(Ui.spacer(this, 4))
+                card.addView(
+                    Ui.progressBar(this, pct / 100f, Ui.GOLD, 8), Ui.matchWrap()
+                )
+                card.addView(Ui.spacer(this, 8))
+            }
+            val best = rates.maxByOrNull { it.second.toFloat() / it.third }
+            val weakest = rates.minByOrNull { it.second.toFloat() / it.third }
+            if (best != null && weakest != null && best.first != weakest.first) {
+                card.addView(
+                    Ui.text(
+                        this,
+                        "أقوى صلواتك ${best.first.arabic}، وأضعفها ${weakest.first.arabic} — " +
+                            "ركّز عليها الفترة الجاية.",
+                        14.5f, Ui.GOLD_TEXT, bold = true
+                    ),
+                    Ui.matchWrap()
+                )
+            }
+        }
+        if (Store.sunnahEnabled(this)) {
+            var sunnahWeek = 0
+            for (i in 0..6) {
+                sunnahWeek += Store.sunnahDoneCount(this, today.minusDays(i.toLong()))
+            }
+            card.addView(Ui.spacer(this, 8))
+            card.addView(
+                Ui.text(
+                    this,
+                    "السنن في آخر 7 أيام: $sunnahWeek من ${7 * SunnahItem.values().size}",
+                    14.5f, Ui.INK
+                ),
+                Ui.matchWrap()
+            )
+        }
+        content.addView(card, Ui.matchWrap())
+    }
+
     private fun blend(a: Int, b: Int, ratio: Float): Int {
         val r = (Color.red(a) * (1 - ratio) + Color.red(b) * ratio).toInt()
         val g = (Color.green(a) * (1 - ratio) + Color.green(b) * ratio).toInt()
@@ -1170,6 +1480,13 @@ class MainActivity : Activity() {
         sb.append("آخر 7 أيام: $weekDone من ${weekCounted.coerceAtLeast(weekDone)} صلاة محسوبة\n")
         sb.append("سلسلة الأيام الكاملة: ${Store.streak(this)} يوم\n")
         sb.append("تحدي 21 يومًا: $fullDays يوم كامل\n")
+        if (Store.sunnahEnabled(this)) {
+            var sunnahWeek = 0
+            for (i in 0..6) {
+                sunnahWeek += Store.sunnahDoneCount(this, today.minusDays(i.toLong()))
+            }
+            sb.append("السنن: $sunnahWeek من ${7 * SunnahItem.values().size}\n")
+        }
         for (i in 6 downTo 0) {
             val day = today.minusDays(i.toLong())
             val marks = Prayer.values().joinToString(" ") { p ->
@@ -1182,6 +1499,8 @@ class MainActivity : Activity() {
             }
             sb.append("$day  $marks\n")
         }
+        sb.append("شجعني أكمل، وابعتلي تقريرك أنت كمان.\n")
+        sb.append("حارس الصلاة: https://github.com/goma2001/salah-guard")
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, sb.toString())
@@ -1415,6 +1734,532 @@ class MainActivity : Activity() {
             Ui.matchWrap()
         )
         content.addView(card, Ui.matchWrap())
+    }
+
+    /** بطاقة صوت الأذان: ملف من الجهاز لكل صلاة أو للكل، ودرجة صوت ومعاينة. */
+    private fun buildAdhanCard() {
+        val card = Ui.card(this)
+        card.addView(Ui.sectionTitle(this, "صوت الأذان"))
+        card.addView(
+            Ui.text(
+                this,
+                "اختر ملف صوت أذان من جوالك — تسجيلك أو أي ملف عندك — لكل صلاة " +
+                    "أو صوتًا واحدًا للكل، وسيُنسخ داخل التطبيق ويعمل كاملًا عند " +
+                    "الأذان. الإيقاف بالضغط من شاشة القفل أو الإشعار الحي. " +
+                    "بلا ملف مختار يبقى صوت منبّه جهازك " +
+                    "(${AdhanPlayer.defaultAlarmTitle(this)}) كما هو.",
+                14.5f, Ui.MUTED
+            ),
+            Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 12))
+        // صوت واحد للكل
+        val allHas = Store.adhanFile(this, "ALL") != null
+        card.addView(
+            Ui.text(
+                this,
+                if (allHas) "الصوت العام: ملف مختار من جهازك"
+                else "الصوت العام: صوت منبّه الجهاز",
+                16f, Ui.INK, bold = true
+            ),
+            Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 8))
+        val pickAll = Ui.button(
+            this,
+            if (allHas) "تغيير الصوت العام" else "اختيار صوت أذان للكل",
+            Ui.GREEN, Color.WHITE, 15f
+        )
+        pickAll.minHeight = Ui.dp(this, 52)
+        pickAll.setOnClickListener { pickAdhanFile("ALL") }
+        card.addView(pickAll, Ui.matchWrap())
+        if (allHas) {
+            card.addView(Ui.spacer(this, 8))
+            val removeAll = Ui.button(this, "حذف الصوت العام", Ui.CARD, Ui.RED, 15f)
+            removeAll.minHeight = Ui.dp(this, 48)
+            removeAll.setOnClickListener {
+                AdhanPlayer.stop()
+                AdhanPlayer.removeSound(this, "ALL")
+                rebuild()
+            }
+            card.addView(removeAll, Ui.matchWrap())
+        }
+        card.addView(Ui.spacer(this, 16))
+        for (p in Prayer.values()) {
+            val hasOwn = Store.adhanFile(this, p.name) != null
+            val box = Ui.column(this, 14)
+            box.background = Ui.rounded(Ui.BG, 18, this, Ui.BORDER)
+            box.addView(
+                Ui.text(this, "أذان ${p.arabic}", 17f, Ui.GREEN_DARK, bold = true),
+                Ui.matchWrap()
+            )
+            box.addView(Ui.spacer(this, 4))
+            box.addView(
+                Ui.text(
+                    this,
+                    when {
+                        hasOwn -> "صوت خاص بهذه الصلاة من جهازك"
+                        allHas -> "يستخدم الصوت العام"
+                        else -> "صوت منبّه الجهاز"
+                    },
+                    13.5f, Ui.MUTED
+                ),
+                Ui.matchWrap()
+            )
+            box.addView(Ui.spacer(this, 8))
+            val pick = Ui.button(
+                this,
+                if (hasOwn) "تغيير صوت ${p.arabic}" else "اختيار صوت خاص بـ${p.arabic}",
+                Ui.CARD, Ui.INK, 15f
+            )
+            pick.minHeight = Ui.dp(this, 52)
+            pick.setOnClickListener { pickAdhanFile(p.name) }
+            box.addView(pick, Ui.matchWrap())
+            if (hasOwn || allHas) {
+                box.addView(Ui.spacer(this, 8))
+                val preview = Ui.button(
+                    this,
+                    if (AdhanPlayer.isPlaying()) "إيقاف المعاينة" else "معاينة الصوت",
+                    Ui.CARD, Ui.INK, 15f
+                )
+                preview.minHeight = Ui.dp(this, 48)
+                preview.setOnClickListener {
+                    if (AdhanPlayer.isPlaying()) AdhanPlayer.stop()
+                    else if (!AdhanPlayer.preview(this, p.name)) {
+                        Toast.makeText(
+                            this, "تعذر تشغيل الملف، جرّب ملف صوت آخر",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    rebuild()
+                }
+                box.addView(preview, Ui.matchWrap())
+            }
+            if (hasOwn) {
+                box.addView(Ui.spacer(this, 8))
+                val remove = Ui.button(
+                    this, "حذف الصوت الخاص بـ${p.arabic}", Ui.CARD, Ui.RED, 15f
+                )
+                remove.minHeight = Ui.dp(this, 48)
+                remove.setOnClickListener {
+                    AdhanPlayer.stop()
+                    AdhanPlayer.removeSound(this, p.name)
+                    rebuild()
+                }
+                box.addView(remove, Ui.matchWrap())
+            }
+            box.addView(Ui.spacer(this, 8))
+            stepperRow(
+                box, "درجة صوت أذان ${p.arabic}",
+                "${Store.adhanVolume(this, p)}%",
+                {
+                    Store.setAdhanVolume(this, p, Store.adhanVolume(this, p) - 10)
+                    rebuild()
+                },
+                {
+                    Store.setAdhanVolume(this, p, Store.adhanVolume(this, p) + 10)
+                    rebuild()
+                }
+            )
+            val boxLp = Ui.matchWrap(); boxLp.bottomMargin = Ui.dp(this, 12)
+            card.addView(box, boxLp)
+        }
+        content.addView(card, Ui.matchWrap())
+    }
+
+    private fun pickAdhanFile(key: String) {
+        pendingAdhanKey = key
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+        }
+        @Suppress("DEPRECATION") startActivityForResult(intent, 61)
+    }
+
+    /** بطاقة وضع المسجد والإقامة. */
+    private fun buildMosqueCard() {
+        val card = Ui.card(this)
+        card.addView(Ui.sectionTitle(this, "وضع المسجد والإقامة"))
+        toggleRow(
+            card, "وضع المسجد",
+            "من الأذان حتى إتمام الصلاة والأذكار يصبح الجوال صامتًا أو اهتزازًا " +
+                "فقط، ثم يعود وضعه السابق كما كان. الصامت الكامل يحتاج إذن " +
+                "«عدم الإزعاج» من بطاقة سلامة الحماية؛ بدونه يعمل الاهتزاز.",
+            Store.mosqueMode(this)
+        ) { v ->
+            Store.setMosqueMode(this, v)
+            if (!v) MosqueMode.restore(this)
+            rebuild()
+        }
+        if (Store.mosqueMode(this)) {
+            val styleRow = Ui.row(this)
+            val vib = Ui.chip(this, "اهتزاز فقط", Store.mosqueVibrate(this))
+            vib.setOnClickListener { Store.setMosqueVibrate(this, true); rebuild() }
+            val vibLp = Ui.weight()
+            vibLp.height = ViewGroup.LayoutParams.MATCH_PARENT
+            vibLp.marginEnd = Ui.dp(this, 8)
+            styleRow.addView(vib, vibLp)
+            val silent = Ui.chip(this, "صامت تمامًا", !Store.mosqueVibrate(this))
+            silent.setOnClickListener {
+                Store.setMosqueVibrate(this, false)
+                if (!MosqueMode.policyAccessGranted(this)) {
+                    Toast.makeText(
+                        this,
+                        "فعّل إذن عدم الإزعاج من بطاقة سلامة الحماية ليصمت الجوال تمامًا",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                rebuild()
+            }
+            val silentLp = Ui.weight()
+            silentLp.height = ViewGroup.LayoutParams.MATCH_PARENT
+            styleRow.addView(silent, silentLp)
+            card.addView(styleRow, Ui.matchWrap())
+            card.addView(Ui.spacer(this, 16))
+        }
+        card.addView(
+            Ui.text(this, "عدّاد الإقامة", 16f, Ui.INK, bold = true), Ui.matchWrap()
+        )
+        card.addView(
+            Ui.text(
+                this,
+                "دقائق بين الأذان والإقامة في مسجدك لكل صلاة، تظهر عدّادًا في " +
+                    "الإشعار الحي وشاشة القفل. صفر يعني بلا عدّاد.",
+                13.5f, Ui.MUTED
+            ),
+            Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 10))
+        for (p in Prayer.values()) {
+            val minutes = Store.iqamaMinutes(this, p)
+            stepperRow(
+                card, "إقامة ${p.arabic}",
+                if (minutes == 0) "بدون عدّاد" else "بعد $minutes دقيقة",
+                {
+                    Store.setIqamaMinutes(this, p, minutes - 5)
+                    Notif.refreshLive(this)
+                    rebuild()
+                },
+                {
+                    Store.setIqamaMinutes(this, p, minutes + 5)
+                    Notif.refreshLive(this)
+                    rebuild()
+                }
+            )
+        }
+        content.addView(card, Ui.matchWrap())
+    }
+
+    /** بطاقة وضع التركيز: جدول وجلسات يدوية بحماية عدم التخفيف الفوري. */
+    private fun buildFocusCard() {
+        val card = Ui.card(this)
+        card.addView(Ui.sectionTitle(this, "وضع التركيز"))
+        card.addView(
+            Ui.text(
+                this,
+                "نفس التطبيقات المشتتة المحظورة تُقفل بجدول من اختيارك خارج " +
+                    "أوقات الصلاة، أو بجلسة يدوية بمؤقّت. الصلاة أولى دائمًا: " +
+                    "لا يعمل التركيز أثناء جلسة صلاة. تقصير الجدول أو إيقافه " +
+                    "تخفيف يسري بعد 24 ساعة، وتوسيعه فوري. الجلسة اليدوية " +
+                    "لا تُنهى مبكرًا من التطبيق.",
+                14.5f, Ui.MUTED
+            ),
+            Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 12))
+        val focusOffPending = Protection.pendingFor(
+            this, Protection.KIND_FOCUS_OFF, "focus"
+        )
+        toggleRow(
+            card, "جدول التركيز اليومي",
+            if (focusOffPending != null) {
+                "إيقاف معلّق يسري ${fmtApplyAt(focusOffPending.applyAtWall)} — اضغط للإلغاء"
+            } else {
+                "قفل المشتتة في الأيام والساعات المختارة تحت"
+            },
+            Store.focusScheduleEnabled(this)
+        ) { v ->
+            when {
+                focusOffPending != null -> {
+                    Protection.cancelPending(this, Protection.KIND_FOCUS_OFF, "focus")
+                    Toast.makeText(this, "أُلغي إيقاف جدول التركيز المعلّق", Toast.LENGTH_LONG).show()
+                }
+                v -> {
+                    Store.setFocusScheduleEnabled(this, true)
+                    GuardService.start(this)
+                }
+                else -> {
+                    Protection.requestWeakening(
+                        this, Protection.KIND_FOCUS_OFF, "focus", 0,
+                        "إيقاف جدول وضع التركيز"
+                    )
+                    toastWeakeningPending("إيقاف جدول التركيز")
+                }
+            }
+            rebuild()
+        }
+        // أيام الجدول
+        val dayNames = listOf(
+            6 to "السبت", 7 to "الأحد", 1 to "الاثنين", 2 to "الثلاثاء",
+            3 to "الأربعاء", 4 to "الخميس", 5 to "الجمعة"
+        )
+        card.addView(
+            Ui.text(this, "أيام الجدول", 15f, Ui.INK, bold = true), Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 8))
+        var dayRow = Ui.row(this)
+        dayNames.forEachIndexed { index, (dayNum, label) ->
+            val selected = dayNum in Store.focusDays(this)
+            val chip = Ui.chip(this, label, selected)
+            chip.setOnClickListener { toggleFocusDay(dayNum) }
+            val lp = Ui.weight()
+            lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.marginStart = Ui.dp(this, 3); lp.marginEnd = Ui.dp(this, 3)
+            lp.bottomMargin = Ui.dp(this, 8)
+            dayRow.addView(chip, lp)
+            if (index == 3) {
+                card.addView(dayRow, Ui.matchWrap())
+                dayRow = Ui.row(this)
+            }
+        }
+        card.addView(dayRow, Ui.matchWrap())
+        card.addView(Ui.spacer(this, 6))
+        val startMin = Store.focusStartMinute(this)
+        val endMin = Store.focusEndMinute(this)
+        stepperRow(
+            card, "بداية التركيز",
+            Ui.fmtTime12(startMin / 60, startMin % 60),
+            { changeFocusWindow(startMin - 30, endMin) },
+            { changeFocusWindow(startMin + 30, endMin) }
+        )
+        stepperRow(
+            card, "نهاية التركيز",
+            Ui.fmtTime12(endMin / 60, endMin % 60),
+            { changeFocusWindow(startMin, endMin - 30) },
+            { changeFocusWindow(startMin, endMin + 30) }
+        )
+        val focusSetPending = Protection.pendingFor(
+            this, Protection.KIND_FOCUS_SET, "focus"
+        )
+        if (focusSetPending != null) {
+            card.addView(
+                Ui.text(
+                    this,
+                    "تقصير معلّق لجدول التركيز يسري " +
+                        "${fmtApplyAt(focusSetPending.applyAtWall)} إن لم تُلغِه.",
+                    13.5f, Ui.RED
+                ),
+                Ui.matchWrap()
+            )
+            card.addView(Ui.spacer(this, 8))
+            val cancelFocus = Ui.button(
+                this, "إلغاء تقصير جدول التركيز", Ui.GREEN, Color.WHITE, 15f
+            )
+            cancelFocus.minHeight = Ui.dp(this, 48)
+            cancelFocus.setOnClickListener {
+                Protection.cancelPending(this, Protection.KIND_FOCUS_SET, "focus")
+                rebuild()
+            }
+            card.addView(cancelFocus, Ui.matchWrap())
+            card.addView(Ui.spacer(this, 12))
+        }
+        // جلسة يدوية
+        card.addView(
+            Ui.text(this, "جلسة تركيز الآن", 16f, Ui.INK, bold = true), Ui.matchWrap()
+        )
+        card.addView(Ui.spacer(this, 8))
+        val manualRemain = Store.focusManualRemainingMs(this)
+        if (manualRemain > 0) {
+            card.addView(
+                Ui.text(
+                    this,
+                    "جلسة تعمل الآن: متبقي ${Ui.fmtCountdown(manualRemain)}. " +
+                        "لا تُنهى مبكرًا — هذا قصدها.",
+                    15f, Ui.GREEN_DARK, bold = true
+                ),
+                Ui.matchWrap()
+            )
+        } else {
+            val manualRow = Ui.row(this)
+            for (minutes in listOf(25, 50, 90)) {
+                val b = Ui.chip(this, "$minutes دقيقة", false)
+                b.setOnClickListener {
+                    Store.startFocusManual(this, minutes)
+                    GuardService.start(this)
+                    Notif.refreshLive(this)
+                    Toast.makeText(
+                        this,
+                        "بدأت جلسة تركيز $minutes دقيقة. المشتتة مقفولة حتى تنتهي.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    rebuild()
+                }
+                val lp = Ui.weight()
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.marginStart = Ui.dp(this, 4); lp.marginEnd = Ui.dp(this, 4)
+                manualRow.addView(b, lp)
+            }
+            card.addView(manualRow, Ui.matchWrap())
+        }
+        content.addView(card, Ui.matchWrap())
+    }
+
+    private fun toggleFocusDay(dayNum: Int) {
+        val oldDays = Store.focusDays(this)
+        val newDays = if (dayNum in oldDays) oldDays - dayNum else oldDays + dayNum
+        if (newDays.isEmpty()) {
+            Toast.makeText(this, "اختر يومًا واحدًا على الأقل", Toast.LENGTH_SHORT).show()
+            return
+        }
+        applyFocusChange(newDays, Store.focusStartMinute(this), Store.focusEndMinute(this))
+    }
+
+    private fun changeFocusWindow(newStart: Int, newEnd: Int) {
+        applyFocusChange(
+            Store.focusDays(this),
+            Math.floorMod(newStart, 1440), Math.floorMod(newEnd, 1440)
+        )
+    }
+
+    /** توسيع جدول التركيز فوري، وتقصيره معلّق 24 ساعة. */
+    private fun applyFocusChange(days: Set<Int>, startMin: Int, endMin: Int) {
+        val weakens = FocusLogic.scheduleWeakens(
+            Store.focusDays(this), Store.focusStartMinute(this),
+            Store.focusEndMinute(this), days, startMin, endMin
+        )
+        if (weakens) {
+            Protection.requestWeakening(
+                this, Protection.KIND_FOCUS_SET, "focus", 0,
+                "تقصير جدول وضع التركيز",
+                detail = FocusLogic.encode(days, startMin, endMin)
+            )
+            toastWeakeningPending("تقصير جدول التركيز")
+        } else {
+            Protection.cancelPending(this, Protection.KIND_FOCUS_SET, "focus")
+            Store.applyFocusSchedule(this, days, startMin, endMin)
+            GuardService.start(this)
+            Notif.refreshLive(this)
+        }
+        rebuild()
+    }
+
+    /**
+     * جمع صلاة مع صلاة تانية — استثناء اختياري.
+     * الافتراضي: كل صلاة بتوقيتها لوحدها. من اختار الجمع تُؤجَّل الأولى
+     * وتُصلّى مع الثانية بجلسة واحدة وإيقاظ عند الثانية فقط.
+     * تفعيل الجمع يؤجل صلاة فهو تخفيف معلّق 24 ساعة، وإلغاؤه فوري.
+     */
+    private fun buildCombineSection(parent: LinearLayout) {
+        val pair = Store.combinePair(this)
+        parent.addView(
+            Ui.text(this, "جمع صلاة مع صلاة تانية", 16f, Ui.INK, bold = true),
+            Ui.matchWrap()
+        )
+        parent.addView(
+            Ui.text(
+                this,
+                if (pair == null) {
+                    "كل صلاة بتوقيتها لوحدها، وده الافتراضي. لو ظروفك تستدعي، " +
+                        "تقدر تختار صلاة تُؤجَّل وتُصلّى مع صلاة بعدها: الإيقاظ " +
+                        "والقفل عند التانية فقط، وجلسة واحدة بمؤقّت أطول وأذكار مرة واحدة."
+                } else {
+                    "عندك جمع شغال: ${pair.first.arabic} يُصلّى مع ${pair.second.arabic}. " +
+                        "${pair.first.arabic} لا يوقظك ولا يقفل الجوال، وعند " +
+                        "${pair.second.arabic} جلسة واحدة للصلاتين بمنبّه يوقظك " +
+                        "ومؤقّت ${CombineLogic.minPrayMinutes(CombineLogic.keyOf(pair.first, pair.second))} دقيقة وأذكار مرة واحدة."
+                },
+                14.5f, Ui.MUTED
+            ),
+            Ui.matchWrap()
+        )
+        parent.addView(Ui.spacer(this, 10))
+        val pending = Protection.pendingFor(this, Protection.KIND_COMBINE_SET, "combine")
+        if (pending != null) {
+            parent.addView(
+                Ui.text(
+                    this,
+                    "${pending.label} — يسري ${fmtApplyAt(pending.applyAtWall)} إن لم تُلغِه.",
+                    13.5f, Ui.RED
+                ),
+                Ui.matchWrap()
+            )
+            parent.addView(Ui.spacer(this, 8))
+            val cancelBtn = Ui.button(
+                this, "إلغاء تغيير الجمع المعلّق", Ui.GREEN, Color.WHITE, 15f
+            )
+            cancelBtn.minHeight = Ui.dp(this, 48)
+            cancelBtn.setOnClickListener {
+                Protection.cancelPending(this, Protection.KIND_COMBINE_SET, "combine")
+                rebuild()
+            }
+            parent.addView(cancelBtn, Ui.matchWrap())
+            parent.addView(Ui.spacer(this, 10))
+        }
+        val chooseBtn = Ui.button(
+            this,
+            if (pair == null) "اختيار صلاة تُجمع مع صلاة تانية"
+            else "تغيير صلاتي الجمع",
+            Ui.CARD, Ui.INK, 15f
+        )
+        chooseBtn.minHeight = Ui.dp(this, 52)
+        chooseBtn.setOnClickListener { showCombineDialog() }
+        parent.addView(chooseBtn, Ui.matchWrap())
+        if (pair != null) {
+            parent.addView(Ui.spacer(this, 8))
+            val offBtn = Ui.button(
+                this, "إلغاء الجمع — كل صلاة بتوقيتها", Ui.CARD, Ui.INK, 15f
+            )
+            offBtn.minHeight = Ui.dp(this, 52)
+            offBtn.setOnClickListener {
+                Protection.requestCombineChange(this, null)
+                Toast.makeText(
+                    this, "اتلغى الجمع. كل صلاة بتوقيتها لوحدها من دلوقتي.",
+                    Toast.LENGTH_LONG
+                ).show()
+                rebuild()
+            }
+            parent.addView(offBtn, Ui.matchWrap())
+        }
+        parent.addView(Ui.spacer(this, 16))
+    }
+
+    private fun showCombineDialog() {
+        val firstOptions = Prayer.values().dropLast(1)
+        AlertDialog.Builder(this)
+            .setTitle("أي صلاة تُؤجَّل؟")
+            .setItems(firstOptions.map { it.arabic }.toTypedArray()) { _, which ->
+                val from = firstOptions[which]
+                val secondOptions = Prayer.values().filter { it.ordinal > from.ordinal }
+                AlertDialog.Builder(this)
+                    .setTitle("${from.arabic} يُصلّى مع أي صلاة؟")
+                    .setItems(secondOptions.map { it.arabic }.toTypedArray()) { _, w2 ->
+                        val with = secondOptions[w2]
+                        if (Protection.noRetreatActive(this)) {
+                            Toast.makeText(
+                                this,
+                                "وضع «لا تراجع» يعمل: لا تأجيل لصلاة حتى ينتهي.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@setItems
+                        }
+                        val immediate = Protection.requestCombineChange(this, from to with)
+                        Toast.makeText(
+                            this,
+                            if (immediate) {
+                                "بقى ${from.arabic} يُصلّى مع ${with.arabic}"
+                            } else {
+                                "جمع ${from.arabic} مع ${with.arabic} يؤجل " +
+                                    "${from.arabic}، فسيُطبق بعد 24 ساعة حمايةً لك"
+                            },
+                            Toast.LENGTH_LONG
+                        ).show()
+                        rebuild()
+                    }
+                    .setNegativeButton("إلغاء", null)
+                    .show()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
     }
 
     private fun buildSettings() {
@@ -1693,12 +2538,38 @@ class MainActivity : Activity() {
             reminders, "تراويح رمضان", "تذكير بعد عشاء رمضان بـ45 دقيقة",
             Store.taraweehReminder(this)
         ) { v -> Store.setTaraweehReminder(this, v); Scheduler.scheduleAll(this); rebuild() }
+        toggleRow(
+            reminders, "السحور في رمضان", "تذكير قبل فجر رمضان بساعة",
+            Store.suhoorReminder(this)
+        ) { v -> Store.setSuhoorReminder(this, v); Scheduler.scheduleAll(this); rebuild() }
+        toggleRow(
+            reminders, "الإفطار في رمضان", "تذكير قبل مغرب رمضان بعشر دقائق",
+            Store.iftarReminder(this)
+        ) { v -> Store.setIftarReminder(this, v); Scheduler.scheduleAll(this); rebuild() }
+        toggleRow(
+            reminders, "التهجد في رمضان", "تذكير قبل فجر رمضان بساعة ونصف (متوقف افتراضيًا)",
+            Store.tahajjudReminder(this)
+        ) { v -> Store.setTahajjudReminder(this, v); Scheduler.scheduleAll(this); rebuild() }
+        toggleRow(
+            reminders, "ليالي العشر الأواخر",
+            "تذكير عند مغرب الليالي الوترية من رمضان",
+            Store.lastTenReminder(this)
+        ) { v -> Store.setLastTenReminder(this, v); Scheduler.scheduleAll(this); rebuild() }
+        toggleRow(
+            reminders, "متابعة السنن",
+            "الرواتب والضحى والوتر في الرئيسية والسجل، بلا قفل ولا تنبيه",
+            Store.sunnahEnabled(this)
+        ) { v -> Store.setSunnahEnabled(this, v); rebuild() }
         stepperRow(
             reminders, "هدف ورد التسبيح اليومي", "${Store.wirdGoal(this)}",
             { Store.setWirdGoal(this, Store.wirdGoal(this) - 50); rebuild() },
             { Store.setWirdGoal(this, Store.wirdGoal(this) + 50); rebuild() }
         )
         content.addView(reminders, Ui.matchWrap())
+
+        buildAdhanCard()
+        buildMosqueCard()
+        buildFocusCard()
 
         // سلامة الحماية: حالة كل صلاحية وحماية مع زر إصلاح لكل ناقص
         val permCard = Ui.card(this)
@@ -1833,40 +2704,10 @@ class MainActivity : Activity() {
         appsCard.addView(pickBtn, Ui.matchWrap())
         content.addView(appsCard, Ui.matchWrap())
 
-        // خيارات الصلاة والدوام
+        // خيارات الصلاة: الجمع الاختياري والعصر والمهلة
         val optCard = Ui.card(this)
-        optCard.addView(Ui.sectionTitle(this, "خيارات الصلاة والدوام"))
-        val nightPending = Protection.pendingFor(
-            this, Protection.KIND_NIGHT_OFF, "night"
-        )
-        toggleRow(
-            optCard, "وضع الدوام الليلي (الظهر مع العصر)",
-            if (nightPending != null) {
-                "إيقاف معلّق يسري ${fmtApplyAt(nightPending.applyAtWall)} — اضغط للإلغاء"
-            } else {
-                "الظهر لا يوقظك ولا يقفل الجوال، وعند العصر جلسة واحدة للظهر والعصر بمنبّه يوقظك ومؤقت 12 دقيقة. إيقافه تخفيف بعد 24 ساعة."
-            },
-            Store.nightMode(this)
-        ) { v ->
-            when {
-                nightPending != null -> {
-                    Protection.cancelPending(this, Protection.KIND_NIGHT_OFF, "night")
-                    Toast.makeText(this, "أُلغي إيقاف الدوام الليلي المعلّق", Toast.LENGTH_LONG).show()
-                }
-                v -> {
-                    Store.setNightMode(this, true)
-                    Scheduler.scheduleAll(this)
-                }
-                else -> {
-                    Protection.requestWeakening(
-                        this, Protection.KIND_NIGHT_OFF, "night", 0,
-                        "إيقاف وضع الدوام الليلي (الظهر مع العصر)"
-                    )
-                    toastWeakeningPending("إيقاف الدوام الليلي")
-                }
-            }
-            rebuild()
-        }
+        optCard.addView(Ui.sectionTitle(this, "خيارات الصلاة"))
+        buildCombineSection(optCard)
 
         val asrBtn = Ui.button(
             this,
@@ -1935,14 +2776,55 @@ class MainActivity : Activity() {
         // الموقع
         val locCard = Ui.card(this)
         locCard.addView(Ui.sectionTitle(this, "الموقع وحساب المواقيت"))
+        val suggested = CalcMethod.suggested(Store.getLat(this), Store.getLng(this))
         locCard.addView(
             Ui.text(
                 this,
-                "الحالي: ${Store.getCityName(this)} (${"%.4f".format(Store.getLat(this))}، ${"%.4f".format(Store.getLng(this))})\nالحساب أوفلاين بطريقة أم القرى دون إنترنت، والعشاء 120 دقيقة في رمضان تلقائيًا.",
+                "الحالي: ${Store.getCityName(this)} (${"%.4f".format(Store.getLat(this))}، ${"%.4f".format(Store.getLng(this))})\n" +
+                    "طريقة الحساب: ${Store.calcMethod(this).arabic} — " +
+                    "${Store.calcMethod(this).describe}.\n" +
+                    "الحساب أوفلاين دون إنترنت، وعشاء الفاصل الثابت 120 دقيقة " +
+                    "في رمضان تلقائيًا." +
+                    if (suggested != Store.calcMethod(this)) {
+                        "\nالمقترحة لموقعك: ${suggested.arabic}."
+                    } else "",
                 15f, Ui.MUTED
             )
         )
         locCard.addView(Ui.spacer(this, 10))
+        val methodPending = Protection.pendingChanges(this)
+            .firstOrNull { it.kind == Protection.KIND_METHOD_SET }
+        if (methodPending != null) {
+            locCard.addView(
+                Ui.text(
+                    this,
+                    "${methodPending.label} — يسري ${fmtApplyAt(methodPending.applyAtWall)} إن لم تُلغِه.",
+                    13.5f, Ui.RED
+                ),
+                Ui.matchWrap()
+            )
+            locCard.addView(Ui.spacer(this, 8))
+            val cancelMethod = Ui.button(
+                this, "إلغاء تغيير طريقة الحساب المعلّق", Ui.GREEN, Color.WHITE, 15f
+            )
+            cancelMethod.minHeight = Ui.dp(this, 48)
+            cancelMethod.setOnClickListener {
+                Protection.cancelPending(
+                    this, Protection.KIND_METHOD_SET, methodPending.target
+                )
+                rebuild()
+            }
+            locCard.addView(cancelMethod, Ui.matchWrap())
+            locCard.addView(Ui.spacer(this, 8))
+        }
+        val methodBtn = Ui.button(
+            this, "طريقة حساب المواقيت: ${Store.calcMethod(this).arabic}",
+            Ui.GREEN, Color.WHITE, 15f
+        )
+        methodBtn.minHeight = Ui.dp(this, 52)
+        methodBtn.setOnClickListener { showMethodDialog() }
+        locCard.addView(methodBtn, Ui.matchWrap())
+        locCard.addView(Ui.spacer(this, 8))
         val cityBtn = Ui.button(this, "اختيار مدينة يدويًا", Ui.CARD, Ui.INK, 15f)
         cityBtn.setOnClickListener { showCityDialog() }
         locCard.addView(cityBtn, Ui.matchWrap())
@@ -2125,6 +3007,19 @@ class MainActivity : Activity() {
         val uri = data.data!!
         try {
             when (requestCode) {
+                61 -> {
+                    val saved = AdhanPlayer.importSound(this, uri, pendingAdhanKey)
+                    Toast.makeText(
+                        this,
+                        if (saved != null) {
+                            "تم حفظ صوت الأذان داخل التطبيق"
+                        } else {
+                            "تعذر حفظ الملف. جرّب ملف صوت أصغر من 30 ميجا"
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                    rebuild()
+                }
                 51 -> {
                     val out = contentResolver.openOutputStream(uri)
                     if (out == null) {
@@ -2257,6 +3152,38 @@ class MainActivity : Activity() {
     }
 
     // ---------------- الموقع والتجربة ----------------
+    private fun showMethodDialog() {
+        val suggested = CalcMethod.suggested(Store.getLat(this), Store.getLng(this))
+        val current = Store.calcMethod(this)
+        val names = CalcMethod.values().map { m ->
+            buildString {
+                append(m.arabic)
+                append("\n")
+                append(m.describe)
+                if (m == current) append(" — الحالية")
+                if (m == suggested && m != current) append(" — مقترحة لموقعك")
+            }
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("طريقة حساب المواقيت")
+            .setItems(names) { _, which ->
+                val method = CalcMethod.values()[which]
+                val immediate = Protection.requestMethodChange(this, method)
+                Scheduler.scheduleAll(this)
+                PrayerWidgetProvider.refresh(this)
+                Notif.refreshLive(this)
+                Toast.makeText(
+                    this,
+                    if (immediate) "طريقة الحساب الآن: ${method.arabic}"
+                    else "الطريقة الجديدة تؤخر بعض الصلوات، فستُطبق بعد 24 ساعة حمايةً لك",
+                    Toast.LENGTH_LONG
+                ).show()
+                rebuild()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     private fun showCityDialog() {
         val names = Store.CITIES.map { it.name }.toTypedArray()
         AlertDialog.Builder(this)

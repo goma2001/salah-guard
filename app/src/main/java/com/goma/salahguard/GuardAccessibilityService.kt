@@ -25,7 +25,30 @@ class GuardAccessibilityService : AccessibilityService() {
         if (event == null) return
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        val s = Store.session(this) ?: return
+        val s = Store.session(this)
+        if (s == null) {
+            // وضع التركيز: إعادة المستخدم من التطبيقات المشتتة فقط
+            if (!Store.focusActive(this) || !GuardLogic.shouldBlockFocus(this, pkg)) return
+            Protection.log(
+                this, "محاولة فتح أثناء التركيز",
+                "محاولة فتح تطبيق محظور ($pkg) أثناء وضع التركيز",
+                throttleKey = "focus_attempt:$pkg"
+            )
+            val nowFocus = System.currentTimeMillis()
+            if (nowFocus - lastLaunchAt < 1500) return
+            lastLaunchAt = nowFocus
+            try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (e: Exception) { }
+            try {
+                startActivity(
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                )
+            } catch (e: Exception) { }
+            return
+        }
         if (Protection.emergencyActive(this, s)) return
         if (!GuardLogic.shouldBlock(this, pkg, s)) return
         Protection.log(

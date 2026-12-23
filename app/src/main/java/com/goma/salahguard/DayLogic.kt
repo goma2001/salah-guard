@@ -16,55 +16,59 @@ import java.time.LocalDateTime
  *
  * القاعدة: صلاة مرّت جلستها قبل أول تشغيل/تفعيل للحارس لا تُحسب فائتة
  * ولا تدخل القضاء ولا تكسر السلسلة؛ حالتها محايدة «قبل التفعيل».
- * وفي وضع الدوام الليلي جلسة الظهر هي جلسة العصر المدمجة، فلا يظهر
- * الظهر «فاتت» قبل انتهاء تلك الجلسة.
+ * وإن اختار المستخدم جمع صلاة مع صلاة تانية، فجلسة الأولى المؤجلة
+ * هي جلسة الثانية، فلا تظهر «فاتت» قبل انتهاء الجلسة المجمعة.
+ * الافتراضي بلا جمع: كل صلاة بتوقيتها لوحدها.
  */
 object DayLogic {
 
     /** دقائق بعد وقت الجلسة تُعدّ بعدها الصلاة فائتة إن لم تتم. */
     const val MISSED_AFTER_MINUTES = 45L
 
-    enum class Status { DONE, BEFORE_ACTIVATION, ACTIVE, WITH_ASR, NO_LOCK, MISSED, DUE, UPCOMING }
+    enum class Status { DONE, BEFORE_ACTIVATION, ACTIVE, COMBINED, NO_LOCK, MISSED, DUE, UPCOMING }
 
-    /** وقت جلسة الصلاة: الظهر في الدوام الليلي جلسته عند العصر. */
-    fun sessionTime(prayer: Prayer, times: DayTimes, nightMode: Boolean): LocalDateTime =
-        if (prayer == Prayer.DHUHR && nightMode) times.asr else times.of(prayer)
+    /** وقت جلسة الصلاة: المؤجلة بالجمع جلستها عند وقت الثانية. */
+    fun sessionTime(
+        prayer: Prayer, times: DayTimes, combine: Pair<Prayer, Prayer>?
+    ): LocalDateTime =
+        if (combine != null && prayer == combine.first) times.of(combine.second)
+        else times.of(prayer)
 
     /** هل مرّت جلسة الصلاة قبل أول تفعيل للحارس؟ (يوم التثبيت الجزئي أو قبله) */
     fun isBeforeActivation(
         date: LocalDate,
         prayer: Prayer,
         times: DayTimes,
-        nightMode: Boolean,
+        combine: Pair<Prayer, Prayer>?,
         firstRun: LocalDateTime,
         done: Boolean
     ): Boolean {
         if (done) return false
         if (date.isBefore(firstRun.toLocalDate())) return true
         if (date.isAfter(firstRun.toLocalDate())) return false
-        return sessionTime(prayer, times, nightMode).isBefore(firstRun)
+        return sessionTime(prayer, times, combine).isBefore(firstRun)
     }
 
     /** الصلوات المحسوبة في يوم: ما لم يمرّ قبل التفعيل (أو تمّ فعلًا). */
     fun countedPrayers(
         date: LocalDate,
         times: DayTimes,
-        nightMode: Boolean,
+        combine: Pair<Prayer, Prayer>?,
         firstRun: LocalDateTime,
         done: (Prayer) -> Boolean
     ): List<Prayer> = Prayer.values().filter {
-        !isBeforeActivation(date, it, times, nightMode, firstRun, done(it))
+        !isBeforeActivation(date, it, times, combine, firstRun, done(it))
     }
 
     /** يوم كامل: كل صلواته المحسوبة تمت (وبينها صلاة محسوبة واحدة على الأقل). */
     fun isDayComplete(
         date: LocalDate,
         times: DayTimes,
-        nightMode: Boolean,
+        combine: Pair<Prayer, Prayer>?,
         firstRun: LocalDateTime,
         done: (Prayer) -> Boolean
     ): Boolean {
-        val counted = countedPrayers(date, times, nightMode, firstRun, done)
+        val counted = countedPrayers(date, times, combine, firstRun, done)
         return counted.isNotEmpty() && counted.all { done(it) }
     }
 
@@ -72,27 +76,27 @@ object DayLogic {
     fun isNeutralDay(
         date: LocalDate,
         times: DayTimes,
-        nightMode: Boolean,
+        combine: Pair<Prayer, Prayer>?,
         firstRun: LocalDateTime,
         done: (Prayer) -> Boolean
-    ): Boolean = countedPrayers(date, times, nightMode, firstRun, done).isEmpty()
+    ): Boolean = countedPrayers(date, times, combine, firstRun, done).isEmpty()
 
     /** هل تُعدّ الصلاة فائتة للقضاء الآن؟ */
     fun isMissed(
         date: LocalDate,
         prayer: Prayer,
         times: DayTimes,
-        nightMode: Boolean,
+        combine: Pair<Prayer, Prayer>?,
         firstRun: LocalDateTime,
         done: Boolean,
         inActiveSession: Boolean,
         now: LocalDateTime
     ): Boolean {
         if (done || inActiveSession) return false
-        if (isBeforeActivation(date, prayer, times, nightMode, firstRun, done)) return false
+        if (isBeforeActivation(date, prayer, times, combine, firstRun, done)) return false
         if (date.isBefore(now.toLocalDate())) return true
         if (date.isAfter(now.toLocalDate())) return false
-        return now.isAfter(sessionTime(prayer, times, nightMode).plusMinutes(MISSED_AFTER_MINUTES))
+        return now.isAfter(sessionTime(prayer, times, combine).plusMinutes(MISSED_AFTER_MINUTES))
     }
 
     /** حالة صلاة اليوم لعرضها في شريط صلوات اليوم. */
@@ -100,7 +104,7 @@ object DayLogic {
         date: LocalDate,
         prayer: Prayer,
         times: DayTimes,
-        nightMode: Boolean,
+        combine: Pair<Prayer, Prayer>?,
         firstRun: LocalDateTime,
         done: Boolean,
         inActiveSession: Boolean,
@@ -108,15 +112,15 @@ object DayLogic {
         now: LocalDateTime
     ): Status {
         if (done) return Status.DONE
-        if (isBeforeActivation(date, prayer, times, nightMode, firstRun, done)) {
+        if (isBeforeActivation(date, prayer, times, combine, firstRun, done)) {
             return Status.BEFORE_ACTIVATION
         }
         if (inActiveSession) return Status.ACTIVE
-        val sessionAt = sessionTime(prayer, times, nightMode)
-        // الظهر المؤجل يبقى «مع العصر» حتى تنتهي جلسة العصر المدمجة
-        if (prayer == Prayer.DHUHR && nightMode &&
+        val sessionAt = sessionTime(prayer, times, combine)
+        // الصلاة المؤجلة بالجمع تبقى «مع الثانية» حتى تنتهي الجلسة المجمعة
+        if (combine != null && prayer == combine.first &&
             !now.isAfter(sessionAt.plusMinutes(MISSED_AFTER_MINUTES))
-        ) return Status.WITH_ASR
+        ) return Status.COMBINED
         if (!lockEnabled) return Status.NO_LOCK
         if (now.isAfter(sessionAt.plusMinutes(MISSED_AFTER_MINUTES))) return Status.MISSED
         if (!now.isBefore(sessionAt)) return Status.DUE

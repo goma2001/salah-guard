@@ -27,12 +27,12 @@ class DayLogicTest {
         for (p in Prayer.values()) {
             assertTrue(
                 "$p قبل التفعيل",
-                DayLogic.isBeforeActivation(installDay, p, times, true, firstRunEvening, false)
+                DayLogic.isBeforeActivation(installDay, p, times, Prayer.DHUHR to Prayer.ASR, firstRunEvening, false)
             )
             assertFalse(
                 "$p لا يدخل القضاء",
                 DayLogic.isMissed(
-                    installDay, p, times, true, firstRunEvening,
+                    installDay, p, times, Prayer.DHUHR to Prayer.ASR, firstRunEvening,
                     done = false, inActiveSession = false,
                     now = installDay.atTime(21, 0)
                 )
@@ -40,37 +40,37 @@ class DayLogicTest {
             assertEquals(
                 DayLogic.Status.BEFORE_ACTIVATION,
                 DayLogic.status(
-                    installDay, p, times, true, firstRunEvening,
+                    installDay, p, times, Prayer.DHUHR to Prayer.ASR, firstRunEvening,
                     done = false, inActiveSession = false, lockEnabled = true,
                     now = installDay.atTime(21, 0)
                 )
             )
         }
         assertTrue(
-            DayLogic.countedPrayers(installDay, times, true, firstRunEvening) { false }
+            DayLogic.countedPrayers(installDay, times, Prayer.DHUHR to Prayer.ASR, firstRunEvening) { false }
                 .isEmpty()
         )
         // يوم بلا صلوات محسوبة محايد: لا كامل ولا كاسر للسلسلة
-        assertTrue(DayLogic.isNeutralDay(installDay, times, true, firstRunEvening) { false })
-        assertFalse(DayLogic.isDayComplete(installDay, times, true, firstRunEvening) { false })
+        assertTrue(DayLogic.isNeutralDay(installDay, times, Prayer.DHUHR to Prayer.ASR, firstRunEvening) { false })
+        assertFalse(DayLogic.isDayComplete(installDay, times, Prayer.DHUHR to Prayer.ASR, firstRunEvening) { false })
     }
 
     @Test
     fun partialFirstDayCountsOnlyAfterActivation() {
         // تفعيل قبل المغرب: الفجر والظهر والعصر قبل التفعيل، والمغرب والعشاء محسوبة
         val firstRun = installDay.atTime(17, 0)
-        val counted = DayLogic.countedPrayers(installDay, times, true, firstRun) { false }
+        val counted = DayLogic.countedPrayers(installDay, times, Prayer.DHUHR to Prayer.ASR, firstRun) { false }
         assertEquals(listOf(Prayer.MAGHRIB, Prayer.ISHA), counted)
         // إتمام المحسوبة يجعل اليوم كاملًا رغم جزئيته
         assertTrue(
-            DayLogic.isDayComplete(installDay, times, true, firstRun) {
+            DayLogic.isDayComplete(installDay, times, Prayer.DHUHR to Prayer.ASR, firstRun) {
                 it == Prayer.MAGHRIB || it == Prayer.ISHA
             }
         )
         // تفويت محسوبة بعد انتهاء جلستها يدخل القضاء
         assertTrue(
             DayLogic.isMissed(
-                installDay, Prayer.MAGHRIB, times, true, firstRun,
+                installDay, Prayer.MAGHRIB, times, Prayer.DHUHR to Prayer.ASR, firstRun,
                 done = false, inActiveSession = false, now = installDay.atTime(23, 0)
             )
         )
@@ -79,7 +79,7 @@ class DayLogicTest {
         val nextTimes = PrayerCalc.times(nextDay, 17.0286, 43.0761, 3.0, 1)
         assertEquals(
             5,
-            DayLogic.countedPrayers(nextDay, nextTimes, true, firstRunEvening) { false }.size
+            DayLogic.countedPrayers(nextDay, nextTimes, Prayer.DHUHR to Prayer.ASR, firstRunEvening) { false }.size
         )
     }
 
@@ -88,18 +88,18 @@ class DayLogicTest {
         val firstRun = installDay.minusDays(3).atTime(8, 0)
         // بعد الظهر وقبل العصر: مع العصر لا فاتت
         assertEquals(
-            DayLogic.Status.WITH_ASR,
+            DayLogic.Status.COMBINED,
             DayLogic.status(
-                installDay, Prayer.DHUHR, times, true, firstRun,
+                installDay, Prayer.DHUHR, times, Prayer.DHUHR to Prayer.ASR, firstRun,
                 done = false, inActiveSession = false, lockEnabled = true,
                 now = times.dhuhr.plusMinutes(30)
             )
         )
         // أثناء جلسة العصر المدمجة وبعدها بقليل: ما زال مع العصر/جارية
         assertEquals(
-            DayLogic.Status.WITH_ASR,
+            DayLogic.Status.COMBINED,
             DayLogic.status(
-                installDay, Prayer.DHUHR, times, true, firstRun,
+                installDay, Prayer.DHUHR, times, Prayer.DHUHR to Prayer.ASR, firstRun,
                 done = false, inActiveSession = false, lockEnabled = true,
                 now = times.asr.plusMinutes(20)
             )
@@ -107,7 +107,7 @@ class DayLogicTest {
         assertEquals(
             DayLogic.Status.ACTIVE,
             DayLogic.status(
-                installDay, Prayer.DHUHR, times, true, firstRun,
+                installDay, Prayer.DHUHR, times, Prayer.DHUHR to Prayer.ASR, firstRun,
                 done = false, inActiveSession = true, lockEnabled = true,
                 now = times.asr.plusMinutes(20)
             )
@@ -116,23 +116,23 @@ class DayLogicTest {
         assertEquals(
             DayLogic.Status.MISSED,
             DayLogic.status(
-                installDay, Prayer.DHUHR, times, true, firstRun,
+                installDay, Prayer.DHUHR, times, Prayer.DHUHR to Prayer.ASR, firstRun,
                 done = false, inActiveSession = false, lockEnabled = true,
                 now = times.asr.plusMinutes(46)
             )
         )
         assertTrue(
             DayLogic.isMissed(
-                installDay, Prayer.DHUHR, times, true, firstRun,
+                installDay, Prayer.DHUHR, times, Prayer.DHUHR to Prayer.ASR, firstRun,
                 done = false, inActiveSession = false,
                 now = times.asr.plusMinutes(46)
             )
         )
-        // دون وضع الدوام الليلي الظهر يفوت بعد جلسته هو
+        // وبلا جمع الظهر يفوت بعد جلسته هو (الافتراضي للمستخدم الجديد)
         assertEquals(
             DayLogic.Status.MISSED,
             DayLogic.status(
-                installDay, Prayer.DHUHR, times, false, firstRun,
+                installDay, Prayer.DHUHR, times, null, firstRun,
                 done = false, inActiveSession = false, lockEnabled = true,
                 now = times.dhuhr.plusMinutes(46)
             )
@@ -146,7 +146,7 @@ class DayLogicTest {
         assertEquals(
             DayLogic.Status.DUE,
             DayLogic.status(
-                installDay, Prayer.MAGHRIB, times, true, firstRun,
+                installDay, Prayer.MAGHRIB, times, Prayer.DHUHR to Prayer.ASR, firstRun,
                 done = false, inActiveSession = false, lockEnabled = true,
                 now = times.maghrib.plusMinutes(5)
             )
@@ -154,7 +154,7 @@ class DayLogicTest {
         assertEquals(
             DayLogic.Status.UPCOMING,
             DayLogic.status(
-                installDay, Prayer.MAGHRIB, times, true, firstRun,
+                installDay, Prayer.MAGHRIB, times, Prayer.DHUHR to Prayer.ASR, firstRun,
                 done = false, inActiveSession = false, lockEnabled = true,
                 now = times.maghrib.minusMinutes(5)
             )

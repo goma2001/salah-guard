@@ -36,11 +36,6 @@ object ProtectionLogic {
     /** إيقاف منبه الإيقاظ تخفيف؛ تشغيله تشديد فوري. */
     fun wakeChangeWeakens(old: Boolean, new: Boolean): Boolean = old && !new
 
-    /**
-     * إيقاف وضع الدوام الليلي (إلغاء تأجيل الظهر) يضعف الالتزام عند جوما
-     * لأنه يوقظه من نوم النهار، فيُعامل تخفيفًا مؤجلًا. تشغيله فوري.
-     */
-    fun nightModeChangeWeakens(old: Boolean, new: Boolean): Boolean = old && !new
 
     /** تأخير وقت الصلاة يدويًا (زيادة التعديل) يخفف القفل؛ تقديمه تشديد. */
     fun offsetChangeWeakens(oldMin: Int, newMin: Int): Boolean = newMin > oldMin

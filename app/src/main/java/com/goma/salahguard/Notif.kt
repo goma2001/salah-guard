@@ -32,7 +32,7 @@ object Notif {
     fun cachedStreak(ctx: Context): Int {
         val key = "${java.time.LocalDate.now()}|" +
             "${Store.completedSet(ctx).size}|${Store.firstDate(ctx)}|" +
-            "${Store.nightMode(ctx)}"
+            "${Store.combinePair(ctx)}"
         if (key != streakCacheKey) {
             streakCacheKey = key
             streakCacheValue = Store.streak(ctx)
@@ -262,6 +262,7 @@ object Notif {
     const val ACTION_PRAY_NOW = "com.goma.salahguard.PRAY_NOW"
     const val ACTION_OPEN_APP = "com.goma.salahguard.OPEN_APP"
     const val ACTION_AWAKE = "com.goma.salahguard.AWAKE"
+    const val ACTION_STOP_ADHAN = "com.goma.salahguard.STOP_ADHAN"
 
     /**
      * نية الحذف: أندرويد 14+ وبعض واجهات HONOR يسمحان بسحب حتى إشعارات
@@ -346,7 +347,13 @@ object Notif {
                     .setStyle(
                         Notification.BigTextStyle().bigText(
                             "باقي ${Ui.fmtCountdown(remain)} على الأذان • " +
-                                "$todayText • سلسلة $streak يوم • ${Hijri.format(today)}"
+                                "$todayText • سلسلة $streak يوم • ${Hijri.format(today)}" +
+                                ramadanCountdownText(ctx).let {
+                                    if (it.isBlank()) "" else " • $it"
+                                } +
+                                if (Store.focusActive(ctx)) {
+                                    " • وضع التركيز يعمل: التطبيقات المشتتة مقفولة"
+                                } else ""
                         )
                     )
                     .setCategory(Notification.CATEGORY_STATUS)
@@ -476,6 +483,24 @@ object Notif {
                     )
             }
         }
+        val iqamaAt = MosqueMode.iqamaAt(ctx, s)
+        if (iqamaAt > 0 && (s.phase == Phase.GRACE || s.phase == Phase.STRICT)) {
+            val iqamaRemain = iqamaAt - now
+            builder.setSubText(
+                if (iqamaRemain > 0) {
+                    "الإقامة بعد ${Ui.fmtCountdown(iqamaRemain)}"
+                } else {
+                    "حان وقت الإقامة"
+                }
+            )
+        }
+        if (AdhanPlayer.isPlaying()) {
+            builder.addAction(
+                Notification.Action.Builder(
+                    null, "إيقاف الأذان", actionIntent(ctx, ACTION_STOP_ADHAN, 3005)
+                ).build()
+            )
+        }
         if (Protection.emergencyActive(ctx, s)) {
             val emRemain = Protection.sessionRemainingMs(
                 ctx, s, s.emergencyUntil, s.emergencyUntilElapsed
@@ -494,7 +519,9 @@ object Notif {
             (Protection.noRetreatRemainingMs(ctx) / 86_400_000L).toInt()
         } else -1
         val base = "${Store.dayDoneCount(ctx, today)}/${Store.countedCount(ctx, today)}|" +
-            "${cachedStreak(ctx)}|${Store.wakePending(ctx)}|${Hijri.format(today)}|nr$nrDays"
+            "${cachedStreak(ctx)}|${Store.wakePending(ctx)}|${Hijri.format(today)}|nr$nrDays|" +
+            "focus${Store.focusActive(ctx)}|adhan${AdhanPlayer.isPlaying()}|" +
+            "ram${ramadanCountdownText(ctx).hashCode() / 60}"
         if (s == null) {
             val next = nextSession(ctx) ?: return "none|$base"
             val adhanAt = next.second.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -515,6 +542,32 @@ object Notif {
             Phase.TEST -> "test|${
                 Protection.sessionRemainingMs(ctx, s, s.testEndAt, s.testEndElapsed) / 1000
             }|$base"
+        }
+    }
+
+    /**
+     * نص عدّاد رمضان للإشعار الحي والرئيسية: قبل المغرب عدّاد الإفطار،
+     * وبعده عدّاد السحور حتى فجر الغد. فارغ خارج رمضان.
+     */
+    fun ramadanCountdownText(ctx: Context): String {
+        val now = LocalDateTime.now()
+        val today = LocalDate.now()
+        if (!Hijri.isRamadan(today) && !Hijri.isRamadan(today.plusDays(1))) return ""
+        val times = Store.dayTimes(ctx, today)
+        return when {
+            Hijri.isRamadan(today) && now.isBefore(times.maghrib) -> {
+                val ms = java.time.Duration.between(now, times.maghrib).toMillis()
+                "رمضان ${RamadanLogic.hijriDay(today)} — باقي ${Ui.fmtCountdown(ms)} على الإفطار"
+            }
+            Hijri.isRamadan(today.plusDays(1)) -> {
+                val fajrTomorrow = Store.dayTimes(ctx, today.plusDays(1)).fajr
+                if (now.isBefore(fajrTomorrow)) {
+                    val ms = java.time.Duration.between(now, fajrTomorrow).toMillis()
+                    "باقي ${Ui.fmtCountdown(ms)} على السحور وفجر " +
+                        "${RamadanLogic.hijriDay(today.plusDays(1))} رمضان"
+                } else ""
+            }
+            else -> ""
         }
     }
 

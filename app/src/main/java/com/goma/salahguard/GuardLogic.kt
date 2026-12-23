@@ -71,6 +71,17 @@ object GuardLogic {
 
     fun isSystemEscapePackage(pkg: String): Boolean = pkg in SYSTEM_ESCAPE_PACKAGES
 
+    /**
+     * حظر وضع التركيز: التطبيقات المشتتة المختارة والإعدادات فقط.
+     * الهاتف والطوارئ وحارس الصلاة والشاشة الرئيسية لا تُحظر أبدًا.
+     */
+    fun shouldBlockFocus(ctx: Context, pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        if (isAlwaysAllowed(ctx, pkg)) return false
+        if (pkg == launcherPackage(ctx)) return false
+        return pkg in Store.blockedApps(ctx) || isSystemEscapePackage(pkg)
+    }
+
     fun shouldBlock(ctx: Context, pkg: String?, session: Session?): Boolean {
         if (pkg.isNullOrBlank() || session == null) return false
         if (Protection.emergencyActive(ctx, session)) return false

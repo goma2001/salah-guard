@@ -48,8 +48,9 @@ data class DayTimes(
 }
 
 /**
- * حساب فلكي لمواقيت الصلاة بطريقة أم القرى:
- * الفجر عند 18.5 درجة تحت الأفق، والعشاء بعد المغرب بـ90 دقيقة.
+ * حساب فلكي لمواقيت الصلاة بطرق الحساب المعروفة (انظر [CalcMethod]):
+ * الافتراضية أم القرى — الفجر عند 18.5 درجة تحت الأفق، والعشاء بعد
+ * المغرب بـ90 دقيقة (120 في رمضان). بقية الطرق بزواياها المنشورة.
  * العصر: الشافعي (المِثل، عامل 1) أو الحنفي (المِثلان، عامل 2).
  */
 object PrayerCalc {
@@ -69,14 +70,19 @@ object PrayerCalc {
         return floor(365.25 * (y + 4716)) + floor(30.6001 * (m + 1)) + d + b - 1524.5
     }
 
-    /** @param tzOffsetHours فرق التوقيت عن غرينتش بالساعات (السعودية +3) */
+    /**
+     * @param tzOffsetHours فرق التوقيت عن غرينتش بالساعات (السعودية +3)
+     * @param ishaMinutes دقائق العشاء بعد المغرب للطرق ذات الفاصل الثابت
+     * (أم القرى وقطر): 90 عادة و120 في رمضان. تُتجاهل في طرق الزوايا.
+     */
     fun times(
         date: LocalDate,
         lat: Double,
         lng: Double,
         tzOffsetHours: Double,
         asrFactor: Int = 1,
-        ishaMinutes: Int = 90
+        ishaMinutes: Int = 90,
+        method: CalcMethod = CalcMethod.UMM_AL_QURA
     ): DayTimes {
         val d = julianDay(date) - 2451545.0
         val g = fixAngle(357.529 + 0.98560028 * d)
@@ -100,12 +106,12 @@ object PrayerCalc {
 
         val sunrise = dhuhr - hourAngle(0.833)
         val maghrib = dhuhr + hourAngle(0.833)
-        // خطوط عرض عالية: زاوية الفجر 18.5 قد لا تتحقق صيفًا؛
+        val nightHours = ((sunrise + 24.0) - maghrib).coerceAtLeast(1.0)
+        // خطوط عرض عالية: زاوية الفجر قد لا تتحقق صيفًا؛
         // بديل سُبع الليل بدل وقت غير واقعي من قصّ acos
-        val fajr = if (cosArg(18.5) in -1.0..1.0) {
-            dhuhr - hourAngle(18.5)
+        val fajr = if (cosArg(method.fajrAngle) in -1.0..1.0) {
+            dhuhr - hourAngle(method.fajrAngle)
         } else {
-            val nightHours = ((sunrise + 24.0) - maghrib).coerceAtLeast(1.0)
             sunrise - nightHours / 7.0
         }
 
@@ -118,7 +124,15 @@ object PrayerCalc {
             dhuhr + (maghrib - dhuhr) / 2.0
         }
 
-        val isha = maghrib + ishaMinutes / 60.0 // أم القرى: 90 دقيقة، وفي رمضان 120
+        // العشاء: فاصل ثابت بعد المغرب (أم القرى وقطر) أو زاوية تحت الأفق،
+        // وبنفس بديل سُبع الليل عند خطوط العرض العالية
+        val isha = if (method.ishaMinutes != null) {
+            maghrib + ishaMinutes / 60.0
+        } else if (cosArg(method.ishaAngle ?: 17.0) in -1.0..1.0) {
+            dhuhr + hourAngle(method.ishaAngle ?: 17.0)
+        } else {
+            maghrib + nightHours / 7.0
+        }
 
         fun at(hours: Double): LocalDateTime {
             val totalMinutes = (hours * 60).roundToInt()
@@ -130,7 +144,19 @@ object PrayerCalc {
             )
         }
 
-        return DayTimes(date, at(fajr), at(sunrise), at(dhuhr), at(asr), at(maghrib), at(isha))
+        // تعديلات احتياط صغيرة تعتمدها بعض الجهات (دبي وتركيا مثلًا).
+        // أم القرى بلا تعديلات، فمواقيت جازان لا تتغير إطلاقًا.
+        // عشاء الفاصل الثابت يتبع مغربها المعدّل (قطر +3 للمغرب والعشاء).
+        val ishaAdj = if (method.ishaMinutes != null) method.maghribAdj else 0
+        return DayTimes(
+            date,
+            at(fajr),
+            at(sunrise).plusMinutes(method.sunriseAdj.toLong()),
+            at(dhuhr).plusMinutes(method.dhuhrAdj.toLong()),
+            at(asr).plusMinutes(method.asrAdj.toLong()),
+            at(maghrib).plusMinutes(method.maghribAdj.toLong()),
+            at(isha).plusMinutes(ishaAdj.toLong())
+        )
     }
 
     /**

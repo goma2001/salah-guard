@@ -133,6 +133,15 @@ class GuardService : Service() {
             Notif.refreshLive(this)
             return
         }
+        if (AdhanPlayer.isPlaying()) {
+            // الأذان بصوت المستخدم يعمل؛ منبّه الإيقاظ يهتز فقط حتى ينتهي
+            stopWakePlayer()
+            if (now - lastWakeVibrate > 2500) {
+                lastWakeVibrate = now
+                Notif.vibrate(this, longArrayOf(0, 500, 200, 500))
+            }
+            return
+        }
         if (wakePlayer == null) {
             try {
                 val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -240,8 +249,39 @@ class GuardService : Service() {
         }
 
         manageWakeAlarm(s, now)
+        MosqueMode.restoreIfNoSession(this)
+        Store.clearFocusManualIfExpired(this)
 
         if (s == null) {
+            // وضع التركيز خارج أوقات الصلاة: حظر المشتتة والإعدادات فقط،
+            // والصلاة أولى دائمًا فلا يعمل أثناء جلسة صلاة أصلًا
+            if (Store.focusActive(this)) {
+                val fgFocus = foregroundPackage()
+                if (fgFocus != null) prevForeground = fgFocus
+                if (GuardLogic.shouldBlockFocus(this, fgFocus)) {
+                    Protection.log(
+                        this, "محاولة فتح أثناء التركيز",
+                        "محاولة فتح تطبيق محظور ($fgFocus) أثناء وضع التركيز",
+                        throttleKey = "focus_attempt:$fgFocus"
+                    )
+                    showFocusOverlay()
+                    if (now - lastLaunchAt > 3000) {
+                        lastLaunchAt = now
+                        try {
+                            startActivity(
+                                Intent(this, MainActivity::class.java).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                }
+                            )
+                        } catch (e: Exception) { }
+                    }
+                } else {
+                    removeOverlay()
+                }
+                return 700L
+            }
             removeOverlay()
             // نبضة على رأس الدقيقة التالية، أو كل ثانية في آخر 10 دقائق قبل الأذان
             val next = Notif.nextSession(this)
@@ -362,6 +402,78 @@ class GuardService : Service() {
         root.addView(Ui.spacer(this, 24))
         root.addView(btn, Ui.matchWrap())
 
+        val type = if (Build.VERSION.SDK_INT >= 26)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            type,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            PixelFormat.OPAQUE
+        )
+        try {
+            wm.addView(root, params)
+            overlay = root
+        } catch (e: Exception) {
+            overlay = null
+        }
+    }
+
+    private fun showFocusOverlay() {
+        if (overlay != null) return
+        if (!Settings.canDrawOverlays(this)) return
+        val wm = getSystemService(WindowManager::class.java) ?: return
+        Ui.apply(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutDirection = android.view.View.LAYOUT_DIRECTION_RTL
+            background = Ui.gradient(
+                intArrayOf(Ui.GREEN, Ui.GREEN_DARK, Ui.GREEN_DEEP), 0, this@GuardService,
+                diagonal = true
+            )
+            setPadding(
+                Ui.dp(this@GuardService, 28), Ui.dp(this@GuardService, 28),
+                Ui.dp(this@GuardService, 28), Ui.dp(this@GuardService, 28)
+            )
+        }
+        val remain = Store.focusManualRemainingMs(this)
+        root.addView(
+            Ui.text(this, "وضع التركيز يعمل", 30f, Ui.GOLD_LIGHT, bold = true,
+                gravity = Gravity.CENTER),
+            Ui.matchWrap()
+        )
+        root.addView(Ui.spacer(this, 14))
+        root.addView(
+            Ui.text(
+                this,
+                if (remain > 0) {
+                    "هذا التطبيق مقفول حتى تنتهي جلسة التركيز " +
+                        "(متبقي ${Ui.fmtCountdown(remain)})."
+                } else {
+                    "هذا التطبيق مقفول في ساعات تركيزك المجدولة."
+                },
+                18f, android.graphics.Color.WHITE, gravity = Gravity.CENTER
+            ),
+            Ui.matchWrap()
+        )
+        root.addView(Ui.spacer(this, 24))
+        val btn = Ui.goldButton(this, "فتح حارس الصلاة", 18f)
+        btn.setOnClickListener {
+            removeOverlay()
+            try {
+                startActivity(
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                )
+            } catch (e: Exception) { }
+        }
+        root.addView(btn, Ui.matchWrap())
         val type = if (Build.VERSION.SDK_INT >= 26)
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE

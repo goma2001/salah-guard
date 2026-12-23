@@ -125,6 +125,19 @@ object Scheduler {
             if (Store.taraweehReminder(ctx) && Hijri.isRamadan(date)) {
                 at(times.isha.plusMinutes(45), "TARAWEH")
             }
+            if (Hijri.isRamadan(date)) {
+                // سحور قبل الفجر بساعة، وإفطار قبل المغرب بعشر دقائق
+                if (Store.suhoorReminder(ctx)) at(times.fajr.minusMinutes(60), "SUHOOR")
+                if (Store.iftarReminder(ctx)) at(times.maghrib.minusMinutes(10), "IFTAR")
+                // تهجد قبل الفجر بساعة ونصف في رمضان
+                if (Store.tahajjudReminder(ctx)) {
+                    at(times.fajr.minusMinutes(90), "TAHAJJUD")
+                }
+                // ليالي العشر الأواخر الوترية: تذكير عند المغرب
+                if (Store.lastTenReminder(ctx) && RamadanLogic.isOddLastTenNight(date)) {
+                    at(times.maghrib, "LAST_TEN")
+                }
+            }
         }
     }
 
@@ -150,12 +163,19 @@ object Scheduler {
         val today = LocalDate.now()
         for (d in -1..2) {
             val date = today.plusDays(d.toLong())
-            for (key in listOf("FAJR", "DHUHR", "DHUHR_ASR", "ASR", "MAGHRIB", "ISHA")) {
+            for (key in listOf("FAJR", "DHUHR", "DHUHR_ASR", "ASR", "MAGHRIB", "ISHA") +
+                Prayer.values().flatMap { a ->
+                    Prayer.values().filter { it.ordinal > a.ordinal }
+                        .map { b -> CombineLogic.keyOf(a, b) }
+                }) {
                 for (kind in listOf(KIND_PRE, KIND_ADHAN)) {
                     am.cancel(pendingIntent(ctx, kind, key, date.toString()))
                 }
             }
-            for (type in listOf("KAHF", "FAST_MON", "FAST_THU", "QIYAM", "TARAWEH")) {
+            for (type in listOf(
+                "KAHF", "FAST_MON", "FAST_THU", "QIYAM", "TARAWEH",
+                "SUHOOR", "IFTAR", "TAHAJJUD", "LAST_TEN"
+            )) {
                 am.cancel(pendingIntent(ctx, KIND_REMINDER, type, date.toString()))
             }
         }
@@ -177,10 +197,7 @@ object Scheduler {
             } catch (e: Exception) {
                 Store.removeQueued(ctx, q); continue
             }
-            val prayers = when (q.prayerKey) {
-                "DHUHR_ASR" -> listOf(Prayer.DHUHR, Prayer.ASR)
-                else -> Prayer.values().filter { it.name == q.prayerKey }
-            }
+            val prayers = CombineLogic.prayersOf(q.prayerKey)
             val done = prayers.isNotEmpty() && prayers.all { Store.isDone(ctx, date, it) }
             val expired = now - q.adhanAt > 6 * 3600_000L
             Store.removeQueued(ctx, q)
@@ -214,10 +231,7 @@ object Scheduler {
                 val end = if (next != null && next.isBefore(cap)) next else cap
                 if (!now.isBefore(end)) continue
                 if (adhan.isBefore(firstRun)) continue
-                val prayers = when (key) {
-                    "DHUHR_ASR" -> listOf(Prayer.DHUHR, Prayer.ASR)
-                    else -> Prayer.values().filter { it.name == key }
-                }
+                val prayers = CombineLogic.prayersOf(key)
                 if (prayers.isEmpty()) continue
                 if (prayers.all { Store.isDone(ctx, date, it) }) continue
                 if (!Store.sessionLockEnabled(ctx, key)) continue
@@ -236,7 +250,9 @@ object Scheduler {
     /** بدء جلسة الآن بمهلة وضوء من الآن وإشعار وخدمة ومنبّه إيقاظ عند الحاجة. */
     fun startSessionNow(ctx: Context, prayerKey: String, date: LocalDate, adhanAt: Long) {
         Store.startSession(ctx, date.toString(), prayerKey, adhanAt)
-        if (Store.wakeAlarm(ctx) && (prayerKey == "FAJR" || prayerKey == "DHUHR_ASR")) {
+        MosqueMode.onSessionStart(ctx)
+        AdhanPlayer.play(ctx, prayerKey)
+        if (Store.wakeAlarm(ctx) && (prayerKey == "FAJR" || CombineLogic.isCombinedKey(prayerKey))) {
             Store.setWakePending(ctx, true)
         }
         GuardService.start(ctx)

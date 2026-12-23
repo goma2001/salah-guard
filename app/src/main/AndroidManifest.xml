@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- طلب تثبيت تحديث نزّله المستخدم بنفسه من داخل التطبيق -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- وضع المسجد الاختياري: صامت وقت الصلاة ثم استعادة الوضع السابق -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <queries>
         <intent>

@@ -35,11 +35,9 @@ class ProtectionLogicTest {
         // تقليل التنبيه تخفيف، زيادته تشديد
         assertTrue(ProtectionLogic.preChangeWeakens(10, 5))
         assertFalse(ProtectionLogic.preChangeWeakens(10, 15))
-        // إيقاف منبه الإيقاظ والدوام الليلي ومسؤول الجهاز تخفيف
+        // إيقاف منبه الإيقاظ ومسؤول الجهاز تخفيف
         assertTrue(ProtectionLogic.wakeChangeWeakens(old = true, new = false))
         assertFalse(ProtectionLogic.wakeChangeWeakens(old = false, new = true))
-        assertTrue(ProtectionLogic.nightModeChangeWeakens(old = true, new = false))
-        assertFalse(ProtectionLogic.nightModeChangeWeakens(old = false, new = true))
         assertTrue(ProtectionLogic.deviceAdminChangeWeakens(old = true, new = false))
         assertFalse(ProtectionLogic.deviceAdminChangeWeakens(old = false, new = true))
         // تأخير الوقت يدويًا تخفيف، تقديمه تشديد

@@ -44,6 +44,10 @@ object Protection {
     const val KIND_NIGHT_OFF = "NIGHT_OFF"
     const val KIND_OFFSET_SET = "OFFSET_SET"
     const val KIND_DEVICE_ADMIN_OFF = "DEVICE_ADMIN_OFF"
+    const val KIND_METHOD_SET = "METHOD_SET"
+    const val KIND_FOCUS_OFF = "FOCUS_OFF"
+    const val KIND_FOCUS_SET = "FOCUS_SET"
+    const val KIND_COMBINE_SET = "COMBINE_SET"
 
     data class PendingChange(
         val id: String,
@@ -311,7 +315,7 @@ object Protection {
                     Store.setLocation(ctx, c.target, lat, lng)
                 }
             }
-            KIND_NIGHT_OFF -> Store.setNightMode(ctx, false)
+            KIND_NIGHT_OFF -> Store.setCombinePair(ctx, null) // معلّق من إصدار قديم
             KIND_OFFSET_SET -> try {
                 Store.setOffsetMinutes(ctx, Prayer.valueOf(c.target), c.value)
             } catch (e: Exception) { }
@@ -319,6 +323,16 @@ object Protection {
                 val dpm = ctx.getSystemService(DevicePolicyManager::class.java)
                 dpm?.removeActiveAdmin(deviceAdminComponent(ctx))
             } catch (e: Exception) { }
+            KIND_METHOD_SET -> Store.setCalcMethod(ctx, CalcMethod.fromName(c.target))
+            KIND_COMBINE_SET -> {
+                val prayers = CombineLogic.prayersOf(c.detail)
+                Store.setCombinePair(
+                    ctx,
+                    if (prayers.size == 2) prayers[0] to prayers[1] else null
+                )
+            }
+            KIND_FOCUS_OFF -> Store.setFocusScheduleEnabled(ctx, false)
+            KIND_FOCUS_SET -> Store.applyFocusScheduleEncoded(ctx, c.detail)
         }
     }
 
@@ -351,7 +365,10 @@ object Protection {
         val nrActive = noRetreatActive(ctx)
         val pending = pendingChanges(ctx)
         val due = pending.filter { it.due(nowWall, nowElapsed, boot) }
-            .filterNot { nrActive && it.kind == KIND_LOCK_OFF }
+            .filterNot {
+                nrActive && (it.kind == KIND_LOCK_OFF ||
+                    (it.kind == KIND_COMBINE_SET && it.detail != "NONE"))
+            }
         if (due.isEmpty()) return
         for (c in due) {
             applyChange(ctx, c)
@@ -363,28 +380,70 @@ object Protection {
         PrayerWidgetProvider.refresh(ctx)
     }
 
-    // ---------- الموقع: تخفيف إن أخّر المواقيت ----------
-    fun locationDelayMinutes(ctx: Context, lat: Double, lng: Double): Long {
+    // ---------- الموقع وطريقة الحساب: تخفيف إن أخّرا المواقيت ----------
+    /** أقصى تأخير لجلسات أسبوع قادم لو طُبّقت مواقيت مرشحة بدل الحالية. */
+    private fun candidateDelayMinutes(
+        ctx: Context,
+        candidateTimes: (java.time.LocalDate) -> DayTimes
+    ): Long {
         val today = java.time.LocalDate.now()
         val current = mutableListOf<java.time.LocalDateTime>()
         val candidate = mutableListOf<java.time.LocalDateTime>()
         for (d in 0..6) {
             val date = today.plusDays(d.toLong())
             current += Store.sessionsFor(ctx, date).map { it.second }
-            val ishaMin = if (Hijri.isRamadan(date)) 120 else 90
-            val base = PrayerCalc.times(
-                date, lat, lng, Store.tzOffsetHours(date), Store.asrFactor(ctx), ishaMin
-            )
             val t = PrayerCalc.applyOffsets(
-                base, Prayer.values().associateWith { Store.offsetMinutes(ctx, it) }
+                candidateTimes(date),
+                Prayer.values().associateWith { Store.offsetMinutes(ctx, it) }
             )
-            candidate += if (Store.nightMode(ctx)) {
-                listOf(t.fajr, t.asr, t.maghrib, t.isha)
-            } else {
-                listOf(t.fajr, t.dhuhr, t.asr, t.maghrib, t.isha)
-            }.sorted()
+            candidate += CombineLogic.sessions(t, Store.combinePair(ctx))
+                .map { it.second }
         }
         return LocationDelay.maxDelayMinutes(current, candidate)
+    }
+
+    fun locationDelayMinutes(ctx: Context, lat: Double, lng: Double): Long {
+        val method = Store.calcMethod(ctx)
+        return candidateDelayMinutes(ctx) { date ->
+            val ishaMin = if (Hijri.isRamadan(date)) 120 else (method.ishaMinutes ?: 90)
+            PrayerCalc.times(
+                date, lat, lng, Store.tzOffsetHours(date),
+                Store.asrFactor(ctx), ishaMin, method
+            )
+        }
+    }
+
+    fun methodDelayMinutes(ctx: Context, method: CalcMethod): Long =
+        candidateDelayMinutes(ctx) { date ->
+            val ishaMin = if (Hijri.isRamadan(date)) 120 else (method.ishaMinutes ?: 90)
+            PrayerCalc.times(
+                date, Store.getLat(ctx), Store.getLng(ctx), Store.tzOffsetHours(date),
+                Store.asrFactor(ctx), ishaMin, method
+            )
+        }
+
+    /**
+     * تغيير طريقة الحساب: فوري إن لم يؤخر الجلسات أكثر من دقيقتين،
+     * وإلا معلّق 24 ساعة مثل باقي التخفيفات. يعيد true إن سري فورًا.
+     */
+    fun requestMethodChange(ctx: Context, method: CalcMethod): Boolean {
+        if (method == Store.calcMethod(ctx)) return true
+        val delay = methodDelayMinutes(ctx, method)
+        return if (delay <= 2) {
+            cancelPending(ctx, KIND_METHOD_SET, method.name)
+            Store.setCalcMethod(ctx, method)
+            Scheduler.scheduleAll(ctx)
+            Notif.refreshLive(ctx)
+            PrayerWidgetProvider.refresh(ctx)
+            true
+        } else {
+            requestWeakening(
+                ctx, KIND_METHOD_SET, method.name, 0,
+                "تغيير طريقة الحساب إلى ${method.arabic} " +
+                    "(تؤخر بعض الصلوات حتى $delay دقيقة)"
+            )
+            false
+        }
     }
 
     /** فوري إن لم يؤخر الجلسات أكثر من دقيقتين، وإلا معلّق 24 ساعة. */
@@ -400,6 +459,53 @@ object Protection {
                 ctx, KIND_LOCATION_SET, name, 0,
                 "تغيير الموقع إلى $name (يؤخر بعض الصلوات حتى $delay دقيقة)",
                 detail = "$lat,$lng"
+            )
+            false
+        }
+    }
+
+    /** أقصى تأخير لجلسات أسبوع لو طُبّق جمع جديد بدل الحالي. */
+    fun combineDelayMinutes(ctx: Context, pair: Pair<Prayer, Prayer>?): Long {
+        val today = java.time.LocalDate.now()
+        val current = mutableListOf<java.time.LocalDateTime>()
+        val candidate = mutableListOf<java.time.LocalDateTime>()
+        for (d in 0..6) {
+            val date = today.plusDays(d.toLong())
+            current += Store.sessionsFor(ctx, date).map { it.second }
+            candidate += CombineLogic.sessions(Store.dayTimes(ctx, date), pair)
+                .map { it.second }
+        }
+        return LocationDelay.maxDelayMinutes(current, candidate)
+    }
+
+    /**
+     * تغيير جمع صلاة مع صلاة تانية: تفعيل الجمع يؤجل جلسة الأولى
+     * فهو تخفيف معلّق 24 ساعة؛ إلغاؤه يعيد كل صلاة لتوقيتها ففوري.
+     * يعيد true إن سري فورًا.
+     */
+    fun requestCombineChange(ctx: Context, pair: Pair<Prayer, Prayer>?): Boolean {
+        if (pair == Store.combinePair(ctx)) return true
+        val delay = combineDelayMinutes(ctx, pair)
+        return if (delay <= 2) {
+            Protection.pendingChanges(ctx)
+                .filter { it.kind == KIND_COMBINE_SET }
+                .forEach { cancelPending(ctx, it.kind, it.target) }
+            Store.setCombinePair(ctx, pair)
+            Scheduler.scheduleAll(ctx)
+            Notif.refreshLive(ctx)
+            PrayerWidgetProvider.refresh(ctx)
+            true
+        } else {
+            val label = if (pair == null) {
+                "إلغاء جمع الصلوات"
+            } else {
+                "جمع ${pair.first.arabic} مع ${pair.second.arabic} " +
+                    "(تُؤجَّل ${pair.first.arabic} حتى ${pair.second.arabic})"
+            }
+            requestWeakening(
+                ctx, KIND_COMBINE_SET, "combine", 0, label,
+                detail = if (pair == null) "NONE"
+                else CombineLogic.keyOf(pair.first, pair.second)
             )
             false
         }
@@ -580,6 +686,11 @@ object ProtectionHealth {
                 Protection.deviceAdminActive(ctx), false
             ),
             Item(
+                "dnd", "وضع المسجد الصامت (عدم الإزعاج) — اختياري",
+                "يجعل الجوال صامتًا من الأذان حتى إتمام الصلاة والأذكار ثم يعيد وضعه السابق. بدونه يعمل وضع الاهتزاز فقط.",
+                MosqueMode.policyAccessGranted(ctx), false
+            ),
+            Item(
                 "notif_listener", "كتم إشعارات المحظورة (مستمع الإشعارات) — اختياري",
                 "يرصد اسم حزمة الإشعار فقط ولا يقرأ محتواه أبدًا، ويؤجل إشعارات التطبيقات المحظورة أثناء القفل. الهاتف والطوارئ وحارس الصلاة مستثناة دائمًا.",
                 Protection.notificationListenerEnabled(ctx), false
@@ -677,6 +788,7 @@ object ProtectionHealth {
             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
             Uri.parse("package:${ctx.packageName}")
         )
+        "dnd" -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
         "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         "notif_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         "device_admin" -> Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)

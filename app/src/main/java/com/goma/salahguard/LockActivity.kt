@@ -190,7 +190,8 @@ class LockActivity : Activity() {
         "${s.prayerKey}|${s.phase}|${s.adhkarIndex}|${s.adhkarCount}|" +
             "${s.emergencyWaitEndAt > 0}|${Store.emergencyUsedToday(this)}|" +
             "${Store.wakePending(this)}|${Store.themeMode(this)}|${Store.fontScale(this)}|" +
-            "${Protection.noRetreatActive(this)}"
+            "${Protection.noRetreatActive(this)}|${AdhanPlayer.isPlaying()}|" +
+            "${(MosqueMode.iqamaAt(this, s) - System.currentTimeMillis()) / 1000}"
 
     private fun updateCountdown(s: Session) {
         val remain = when {
@@ -224,12 +225,12 @@ class LockActivity : Activity() {
 
     /** تدرّج الخلفية بحسب الصلاة: فجر/نهار/مغرب/ليل. */
     private fun bgGradient(s: Session?): android.graphics.drawable.GradientDrawable {
-        val colors = when (s?.prayerKey) {
+        val colors = when (s?.let { CombineLogic.secondPrayer(it.prayerKey)?.name }) {
             "FAJR" -> intArrayOf(
                 Color.parseColor("#2B3A67"), Color.parseColor("#574B7A"),
                 Color.parseColor("#8A5A6B")
             )
-            "DHUHR", "ASR", "DHUHR_ASR" -> intArrayOf(
+            "DHUHR", "ASR" -> intArrayOf(
                 Ui.GREEN, Ui.GREEN_DARK, Ui.GREEN_DEEP
             )
             "MAGHRIB" -> intArrayOf(
@@ -331,6 +332,36 @@ class LockActivity : Activity() {
             else "حان وقت الصلاة. توضأ على مهلك، فالمهلة جارية."
         )
         root.addView(Ui.spacer(this, 20))
+
+        if (AdhanPlayer.isPlaying()) {
+            val stopBtn = Ui.button(this, "إيقاف صوت الأذان", Color.WHITE, Ui.GREEN_DEEP, 18f)
+            stopBtn.minHeight = Ui.dp(this, 60)
+            stopBtn.setOnClickListener {
+                AdhanPlayer.stop()
+                Notif.refreshLive(this)
+                render()
+            }
+            root.addView(stopBtn, Ui.matchWrap())
+            root.addView(Ui.spacer(this, 16))
+        }
+
+        val iqamaAt = MosqueMode.iqamaAt(this, s)
+        if (iqamaAt > 0) {
+            val remain = iqamaAt - System.currentTimeMillis()
+            root.addView(
+                Ui.text(
+                    this,
+                    if (remain > 0) {
+                        "الإقامة بعد ${Ui.fmtCountdown(remain)}"
+                    } else {
+                        "حان وقت الإقامة"
+                    },
+                    18f, Ui.GOLD_LIGHT, bold = true, gravity = Gravity.CENTER
+                ),
+                Ui.matchWrap()
+            )
+            root.addView(Ui.spacer(this, 16))
+        }
 
         if (Store.wakePending(this)) {
             val awakeBtn = Ui.button(this, "صحيت — أوقف المنبّه", Color.WHITE, Ui.GREEN_DEEP, 20f)
@@ -573,6 +604,7 @@ class LockActivity : Activity() {
     private fun startPraying(rendered: Session) {
         val s = Store.session(this) ?: return
         if (s.phase != Phase.GRACE && s.phase != Phase.STRICT) { render(); return }
+        AdhanPlayer.stop()
         Store.setWakePending(this, false)
         Notif.cancelAlerts(this)
         val prayEnd = System.currentTimeMillis() + s.minPrayMinutes * 60_000L
@@ -613,6 +645,8 @@ class LockActivity : Activity() {
         val date = try { LocalDate.parse(s.dateKey) } catch (e: Exception) { LocalDate.now() }
         Store.markDone(this, date, s.prayers)
         Store.saveSession(this, null)
+        AdhanPlayer.stop()
+        MosqueMode.restore(this)
         Store.setWakePending(this, false)
         Notif.cancelAlerts(this)
         GuardService.start(this)

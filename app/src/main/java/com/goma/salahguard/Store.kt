@@ -20,7 +20,7 @@ enum class Phase { GRACE, STRICT, PRAYING, ADHKAR, TEST }
 /** جلسة قفل واحدة: صلاة مفردة، أو الظهر+العصر مدمجة، أو تجربة. */
 data class Session(
     val dateKey: String,
-    val prayerKey: String, // FAJR..ISHA أو DHUHR_ASR أو TEST
+    val prayerKey: String, // FAJR..ISHA أو مجمعة مثل DHUHR+ASR أو TEST
     val phase: Phase,
     val adhanAt: Long,
     val graceEndAt: Long,
@@ -40,24 +40,9 @@ data class Session(
     val bootCount: Int = -1
 ) {
     val isTest: Boolean get() = prayerKey == "TEST"
-    val title: String
-        get() = when (prayerKey) {
-            "DHUHR_ASR" -> "الظهر + العصر"
-            "TEST" -> "تجربة القفل"
-            else -> Prayer.values().firstOrNull { it.name == prayerKey }?.arabic ?: "الصلاة"
-        }
-    val prayers: List<Prayer>
-        get() = when (prayerKey) {
-            "DHUHR_ASR" -> listOf(Prayer.DHUHR, Prayer.ASR)
-            "TEST" -> emptyList()
-            else -> Prayer.values().filter { it.name == prayerKey }
-        }
-    val minPrayMinutes: Int
-        get() = when (prayerKey) {
-            "DHUHR_ASR" -> 12
-            "TEST" -> 1
-            else -> Prayer.values().firstOrNull { it.name == prayerKey }?.minPrayMinutes ?: 7
-        }
+    val title: String get() = CombineLogic.titleOf(prayerKey)
+    val prayers: List<Prayer> get() = CombineLogic.prayersOf(prayerKey)
+    val minPrayMinutes: Int get() = CombineLogic.minPrayMinutes(prayerKey)
     fun emergencyActive(now: Long = System.currentTimeMillis()) = emergencyUntil > now
 }
 
@@ -111,9 +96,58 @@ object Store {
     fun asrFactor(ctx: Context) = prefs(ctx).getInt("asr_factor", 1)
     fun setAsrFactor(ctx: Context, v: Int) = prefs(ctx).edit().putInt("asr_factor", v).commit()
 
-    /** وضع الدوام الليلي: تأجيل الظهر ليُصلّى مع العصر. مفعّل افتراضيًا. */
-    fun nightMode(ctx: Context) = prefs(ctx).getBoolean("night_mode", true)
-    fun setNightMode(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("night_mode", v).commit()
+    /** طريقة حساب المواقيت؛ الافتراضية أم القرى كما كانت دائمًا. */
+    fun calcMethod(ctx: Context): CalcMethod =
+        CalcMethod.fromName(prefs(ctx).getString("calc_method", null))
+    fun setCalcMethod(ctx: Context, m: CalcMethod) =
+        prefs(ctx).edit().putString("calc_method", m.name).commit()
+
+    /**
+     * جمع صلاة مع صلاة تانية — استثناء اختياري.
+     * الافتراضي لأي مستخدم جديد: بلا جمع، كل صلاة بتوقيتها لوحدها.
+     * من كان عنده وضع الوردية الليلي القديم مفعّلًا قبل هذا الإصدار
+     * يبقى الظهر مع العصر عنده كما هو دون أن يعيد ضبطه (ترحيل مرة واحدة).
+     */
+    fun combinePair(ctx: Context): Pair<Prayer, Prayer>? {
+        val p = prefs(ctx)
+        if (!p.getBoolean("combine_migrated", false)) {
+            val storedVersion = p.getInt("last_version_code", 0)
+            val existingInstall = p.contains("first_date") &&
+                (storedVersion in 0..6)
+            val migrated = CombineLogic.migratedPair(
+                existingInstall, p.getBoolean("night_mode", true)
+            )
+            val e = p.edit().putBoolean("combine_migrated", true)
+            if (migrated != null) {
+                e.putString("combine_from", migrated.first.name)
+                    .putString("combine_with", migrated.second.name)
+            }
+            e.commit()
+        }
+        val from = Prayer.values().firstOrNull {
+            it.name == p.getString("combine_from", null)
+        } ?: return null
+        val with = Prayer.values().firstOrNull {
+            it.name == p.getString("combine_with", null)
+        } ?: return null
+        return if (CombineLogic.isValidPair(from, with)) from to with else null
+    }
+
+    fun setCombinePair(ctx: Context, pair: Pair<Prayer, Prayer>?) {
+        val e = prefs(ctx).edit().putBoolean("combine_migrated", true)
+        if (pair == null) {
+            e.remove("combine_from").remove("combine_with")
+        } else {
+            e.putString("combine_from", pair.first.name)
+                .putString("combine_with", pair.second.name)
+        }
+        // مزامنة المفتاح القديم لتوافق النسخ الاحتياطية القديمة
+        e.putBoolean(
+            "night_mode",
+            pair != null && pair.first == Prayer.DHUHR && pair.second == Prayer.ASR
+        )
+        e.commit()
+    }
 
     fun graceMinutes(ctx: Context) = prefs(ctx).getInt("grace_min", 7)
     fun setGraceMinutes(ctx: Context, v: Int) =
@@ -186,11 +220,12 @@ object Store {
     }
 
     fun dayTimes(ctx: Context, date: LocalDate): DayTimes {
-        // وضع رمضان التلقائي: عشاء أم القرى 120 دقيقة في رمضان
-        val ishaMin = if (Hijri.isRamadan(date)) 120 else 90
+        // وضع رمضان التلقائي: عشاء الفاصل الثابت (أم القرى وقطر) 120 دقيقة
+        val method = calcMethod(ctx)
+        val ishaMin = if (Hijri.isRamadan(date)) 120 else (method.ishaMinutes ?: 90)
         val noonOffset = tzOffsetHours(date)
         val base = PrayerCalc.times(
-            date, getLat(ctx), getLng(ctx), noonOffset, asrFactor(ctx), ishaMin
+            date, getLat(ctx), getLng(ctx), noonOffset, asrFactor(ctx), ishaMin, method
         )
         // يوم انتقال التوقيت الصيفي: إزاحة كل صلاة بفرق إزاحة منطقتها عن الظهر
         val zone = ZoneId.systemDefault()
@@ -202,28 +237,11 @@ object Store {
         )
     }
 
-    /** جلسات اليوم: في وضع الدوام الليلي تُدمج الظهر مع العصر. */
-    fun sessionsFor(ctx: Context, date: LocalDate): List<Pair<String, LocalDateTime>> {
-        val t = dayTimes(ctx, date)
-        val list = mutableListOf<Pair<String, LocalDateTime>>()
-        list.add("FAJR" to t.fajr)
-        if (nightMode(ctx)) {
-            list.add("DHUHR_ASR" to t.asr)
-        } else {
-            list.add("DHUHR" to t.dhuhr)
-            list.add("ASR" to t.asr)
-        }
-        list.add("MAGHRIB" to t.maghrib)
-        list.add("ISHA" to t.isha)
-        // تعديلات يدوية/موقع شاذ قد تقلب الترتيب؛ الجلسات دائمًا زمنية
-        return list.sortedBy { it.second }
-    }
+    /** جلسات اليوم: كل صلاة لوحدها، أو جلسة مجمعة إن اختار المستخدم الجمع. */
+    fun sessionsFor(ctx: Context, date: LocalDate): List<Pair<String, LocalDateTime>> =
+        CombineLogic.sessions(dayTimes(ctx, date), combinePair(ctx))
 
-    fun sessionTitle(key: String): String = when (key) {
-        "DHUHR_ASR" -> "الظهر + العصر"
-        "TEST" -> "تجربة القفل"
-        else -> Prayer.valueOf(key).arabic
-    }
+    fun sessionTitle(key: String): String = CombineLogic.titleOf(key)
 
     // ---------- الجلسة الحالية (آلة الحالات المحفوظة) ----------
     fun session(ctx: Context): Session? {
@@ -346,7 +364,7 @@ object Store {
     /** الصلوات المحسوبة في يوم (ما مرّ قبل التفعيل مستبعد). */
     fun countedPrayers(ctx: Context, date: LocalDate): List<Prayer> =
         DayLogic.countedPrayers(
-            date, dayTimes(ctx, date), nightMode(ctx), firstRunAt(ctx)
+            date, dayTimes(ctx, date), combinePair(ctx), firstRunAt(ctx)
         ) { isDone(ctx, date, it) }
 
     fun countedCount(ctx: Context, date: LocalDate): Int = countedPrayers(ctx, date).size
@@ -357,20 +375,20 @@ object Store {
         val now = LocalDateTime.now()
         return countedPrayers(ctx, date).count { p ->
             isDone(ctx, date, p) ||
-                !DayLogic.sessionTime(p, times, nightMode(ctx)).isAfter(now)
+                !DayLogic.sessionTime(p, times, combinePair(ctx)).isAfter(now)
         }
     }
 
     fun isBeforeActivation(ctx: Context, date: LocalDate, p: Prayer): Boolean =
         DayLogic.isBeforeActivation(
-            date, p, dayTimes(ctx, date), nightMode(ctx), firstRunAt(ctx),
+            date, p, dayTimes(ctx, date), combinePair(ctx), firstRunAt(ctx),
             isDone(ctx, date, p)
         )
 
     /** يوم كامل: كل صلواته المحسوبة تمت (يوم التثبيت الجزئي لا يُعاقَب). */
     fun dayComplete(ctx: Context, date: LocalDate): Boolean =
         DayLogic.isDayComplete(
-            date, dayTimes(ctx, date), nightMode(ctx), firstRunAt(ctx)
+            date, dayTimes(ctx, date), combinePair(ctx), firstRunAt(ctx)
         ) { isDone(ctx, date, it) }
 
     fun dayDoneCount(ctx: Context, date: LocalDate): Int =
@@ -392,7 +410,7 @@ object Store {
             when {
                 dayComplete(ctx, day) -> { n++; day = day.minusDays(1) }
                 DayLogic.isNeutralDay(
-                    day, dayTimes(ctx, day), nightMode(ctx), firstRunAt(ctx)
+                    day, dayTimes(ctx, day), combinePair(ctx), firstRunAt(ctx)
                 ) { isDone(ctx, day, it) } -> day = day.minusDays(1)
                 else -> break
             }
@@ -426,7 +444,7 @@ object Store {
                 val inActive = active != null && active.dateKey == day.toString() &&
                     p in active.prayers
                 if (DayLogic.isMissed(
-                        day, p, t, nightMode(ctx), firstRun,
+                        day, p, t, combinePair(ctx), firstRun,
                         isDone(ctx, day, p), inActive, now
                     )
                 ) out.add(day to p)
@@ -487,22 +505,16 @@ object Store {
     fun setLockEnabled(ctx: Context, p: Prayer, v: Boolean) =
         prefs(ctx).edit().putBoolean("lock_${p.name}", v).commit()
 
-    /** القفل مفعّل لجلسة (المدمجة: يكفي تفعيل إحدى الصلاتين). */
-    fun sessionLockEnabled(ctx: Context, key: String): Boolean = when (key) {
-        "DHUHR_ASR" -> lockEnabled(ctx, Prayer.DHUHR) || lockEnabled(ctx, Prayer.ASR)
-        "TEST" -> true
-        else -> lockEnabled(ctx, Prayer.valueOf(key))
-    }
+    /** القفل مفعّل لجلسة (المجمعة: يكفي تفعيل إحدى الصلاتين). */
+    fun sessionLockEnabled(ctx: Context, key: String): Boolean =
+        key == "TEST" || CombineLogic.prayersOf(key).any { lockEnabled(ctx, it) }
 
     fun preMinutes(ctx: Context, p: Prayer): Int =
         prefs(ctx).getInt("pre_${p.name}", 10).coerceIn(0, 60)
     fun setPreMinutes(ctx: Context, p: Prayer, v: Int) =
         prefs(ctx).edit().putInt("pre_${p.name}", v.coerceIn(0, 60)).commit()
-    fun sessionPreMinutes(ctx: Context, key: String): Int = when (key) {
-        "DHUHR_ASR" -> preMinutes(ctx, Prayer.ASR)
-        "TEST" -> 0
-        else -> preMinutes(ctx, Prayer.valueOf(key))
-    }
+    fun sessionPreMinutes(ctx: Context, key: String): Int =
+        CombineLogic.secondPrayer(key)?.let { preMinutes(ctx, it) } ?: 0
 
     fun offsetMinutes(ctx: Context, p: Prayer): Int =
         prefs(ctx).getInt("offset_${p.name}", 0).coerceIn(-30, 30)
@@ -614,6 +626,138 @@ object Store {
             .commit()
     }
 
+    // ---------- الأذان بصوت من الجهاز ----------
+    /** اسم ملف صوت الأذان داخل مجلد التطبيق لصلاة، أو للكل بمفتاح ALL. */
+    fun adhanFile(ctx: Context, key: String): String? =
+        prefs(ctx).getString("adhan_file_$key", null)?.takeIf { it.isNotBlank() }
+    fun setAdhanFile(ctx: Context, key: String, fileName: String?) {
+        val e = prefs(ctx).edit()
+        if (fileName.isNullOrBlank()) e.remove("adhan_file_$key")
+        else e.putString("adhan_file_$key", fileName)
+        e.commit()
+    }
+    /** درجة صوت الأذان لكل صلاة 0..100. */
+    fun adhanVolume(ctx: Context, p: Prayer): Int =
+        prefs(ctx).getInt("adhan_vol_${p.name}", 80).coerceIn(0, 100)
+    fun setAdhanVolume(ctx: Context, p: Prayer, v: Int) =
+        prefs(ctx).edit().putInt("adhan_vol_${p.name}", v.coerceIn(0, 100)).commit()
+
+    // ---------- وضع المسجد والإقامة ----------
+    fun mosqueMode(ctx: Context): Boolean = prefs(ctx).getBoolean("mosque_mode", false)
+    fun setMosqueMode(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("mosque_mode", v).commit()
+    /** true = اهتزاز فقط، false = صامت تمامًا. */
+    fun mosqueVibrate(ctx: Context): Boolean = prefs(ctx).getBoolean("mosque_vibrate", true)
+    fun setMosqueVibrate(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("mosque_vibrate", v).commit()
+    /** دقائق الإقامة بعد الأذان لكل صلاة؛ صفر = بلا عدّاد إقامة. */
+    fun iqamaMinutes(ctx: Context, p: Prayer): Int =
+        prefs(ctx).getInt("iqama_${p.name}", 0).coerceIn(0, 60)
+    fun setIqamaMinutes(ctx: Context, p: Prayer, v: Int) =
+        prefs(ctx).edit().putInt("iqama_${p.name}", v.coerceIn(0, 60)).commit()
+    fun sessionIqamaMinutes(ctx: Context, key: String): Int =
+        CombineLogic.secondPrayer(key)?.let { iqamaMinutes(ctx, it) } ?: 0
+
+    // ---------- السنن الرواتب والضحى والوتر ----------
+    fun sunnahEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("sunnah_enabled", true)
+    fun setSunnahEnabled(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("sunnah_enabled", v).commit()
+
+    fun sunnahDoneSet(ctx: Context): Set<String> =
+        prefs(ctx).getStringSet("sunnah_done", emptySet()) ?: emptySet()
+    fun isSunnahDone(ctx: Context, date: LocalDate, item: SunnahItem): Boolean =
+        "$date:${item.name}" in sunnahDoneSet(ctx)
+    fun setSunnahDone(ctx: Context, date: LocalDate, item: SunnahItem, done: Boolean) {
+        val set = sunnahDoneSet(ctx).toMutableSet()
+        if (done) set.add("$date:${item.name}") else set.remove("$date:${item.name}")
+        prefs(ctx).edit().putStringSet("sunnah_done", set).commit()
+    }
+    fun sunnahDoneCount(ctx: Context, date: LocalDate): Int =
+        SunnahItem.values().count { isSunnahDone(ctx, date, it) }
+
+    // ---------- رمضان ----------
+    fun suhoorReminder(ctx: Context): Boolean = prefs(ctx).getBoolean("rem_suhoor", true)
+    fun setSuhoorReminder(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("rem_suhoor", v).commit()
+    fun iftarReminder(ctx: Context): Boolean = prefs(ctx).getBoolean("rem_iftar", true)
+    fun setIftarReminder(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("rem_iftar", v).commit()
+    fun tahajjudReminder(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("rem_tahajjud", false)
+    fun setTahajjudReminder(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("rem_tahajjud", v).commit()
+    fun lastTenReminder(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("rem_last_ten", true)
+    fun setLastTenReminder(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("rem_last_ten", v).commit()
+
+    // ---------- وضع التركيز ----------
+    fun focusScheduleEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("focus_sched_on", false)
+    fun setFocusScheduleEnabled(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("focus_sched_on", v).commit()
+    /** أيام الجدول: أرقام DayOfWeek (الاثنين=1..الأحد=7). */
+    fun focusDays(ctx: Context): Set<Int> =
+        (prefs(ctx).getString("focus_days", "1,2,3,4,5") ?: "")
+            .split(",").mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1..7 }.toSet()
+    fun focusStartMinute(ctx: Context): Int =
+        prefs(ctx).getInt("focus_start_min", 21 * 60).coerceIn(0, 1439)
+    fun focusEndMinute(ctx: Context): Int =
+        prefs(ctx).getInt("focus_end_min", 23 * 60).coerceIn(0, 1439)
+
+    /** تطبيق جدول تركيز كاملًا (تشديد فوري أو سريان معلّق). */
+    fun applyFocusSchedule(ctx: Context, days: Set<Int>, startMin: Int, endMin: Int) {
+        prefs(ctx).edit()
+            .putString("focus_days", days.sorted().joinToString(","))
+            .putInt("focus_start_min", startMin.coerceIn(0, 1439))
+            .putInt("focus_end_min", endMin.coerceIn(0, 1439))
+            .commit()
+    }
+    fun focusScheduleEncoded(ctx: Context): String =
+        FocusLogic.encode(focusDays(ctx), focusStartMinute(ctx), focusEndMinute(ctx))
+    fun applyFocusScheduleEncoded(ctx: Context, encoded: String) {
+        val decoded = FocusLogic.decode(encoded) ?: return
+        applyFocusSchedule(ctx, decoded.first, decoded.second, decoded.third)
+    }
+
+    /** جلسة تركيز يدوية بمؤقّت رتيب؛ لا تُنهى مبكرًا من التطبيق. */
+    fun focusManualUntil(ctx: Context): Long = prefs(ctx).getLong("focus_manual_until", 0)
+    fun startFocusManual(ctx: Context, minutes: Int) {
+        val now = System.currentTimeMillis()
+        prefs(ctx).edit()
+            .putLong("focus_manual_until", now + minutes * 60_000L)
+            .putLong("focus_manual_until_el", Protection.elapsedNow() + minutes * 60_000L)
+            .putInt("focus_manual_boot", Protection.bootCount(ctx))
+            .commit()
+    }
+    fun focusManualRemainingMs(ctx: Context): Long {
+        val until = focusManualUntil(ctx)
+        if (until <= 0) return 0
+        val p = prefs(ctx)
+        return ProtectionLogic.remainingMs(
+            until, p.getLong("focus_manual_until_el", 0),
+            p.getInt("focus_manual_boot", -1),
+            System.currentTimeMillis(), Protection.elapsedNow(), Protection.bootCount(ctx)
+        )
+    }
+    fun clearFocusManualIfExpired(ctx: Context) {
+        if (focusManualUntil(ctx) > 0 && focusManualRemainingMs(ctx) <= 0) {
+            prefs(ctx).edit()
+                .remove("focus_manual_until").remove("focus_manual_until_el")
+                .remove("focus_manual_boot").commit()
+        }
+    }
+
+    /** هل وضع التركيز يعمل الآن (جدول أو يدوي)؟ الصلاة أولى دائمًا. */
+    fun focusActive(ctx: Context, now: LocalDateTime = LocalDateTime.now()): Boolean {
+        if (focusManualRemainingMs(ctx) > 0) return true
+        if (!focusScheduleEnabled(ctx)) return false
+        return FocusLogic.scheduleActive(
+            focusDays(ctx), focusStartMinute(ctx), focusEndMinute(ctx), now
+        )
+    }
+
     // ---------- النسخ الاحتياطي JSON ----------
     /** تصدير الإعدادات والسجل (دون حالة جلسة القفل الجارية). */
     fun exportJson(ctx: Context): String {
@@ -625,7 +769,9 @@ object Store {
             if (k.startsWith("s_") || k == "wake_pending" || k == "wake_started" ||
                 k == "wake_started_elapsed" || k == "wake_boot" ||
                 k == "pending_emergency_reason" || k.startsWith("perm_") ||
-                k == "last_version_code" || k.startsWith("legacy_merged_")
+                k == "last_version_code" || k.startsWith("legacy_merged_") ||
+                k.startsWith("mosque_active") || k.startsWith("mosque_prev") ||
+                k.startsWith("focus_manual")
             ) continue
             when (v) {
                 is String, is Boolean, is Int, is Long, is Float -> data.put(k, v)
@@ -655,6 +801,8 @@ object Store {
             var count = 0
             var pendingCreated = 0
 
+            fun strKey(k: String): String? =
+                if (data.has(k) && data.get(k) is String) data.getString(k) else null
             fun boolKey(k: String): Boolean? =
                 if (data.has(k) && data.get(k) is Boolean) data.getBoolean(k) else null
             fun intKey(k: String): Int? = when (val v = data.opt(k)) {
@@ -763,15 +911,36 @@ object Store {
                 e.putStringSet("completed", completedSet(ctx) + valid); count++
             }
 
-            // مفاتيح منطقية/عددية بسيطة مع تصنيف التخفيف
-            boolKey("night_mode")?.let { v ->
-                if (restoringSnapshot || v || !nightMode(ctx)) {
-                    e.putBoolean("night_mode", v); count++
+            // جمع صلاة مع صلاة تانية: تأجيل صلاة تخفيف معلّق، وإلغاؤه فوري.
+            // النسخ القديمة فيها night_mode فقط: true تعني الظهر مع العصر.
+            val importedFrom = Prayer.values().firstOrNull {
+                it.name == strKey("combine_from")
+            }
+            val importedWith = Prayer.values().firstOrNull {
+                it.name == strKey("combine_with")
+            }
+            val importedPair: Pair<Prayer, Prayer>? = when {
+                importedFrom != null && importedWith != null &&
+                    CombineLogic.isValidPair(importedFrom, importedWith) ->
+                    importedFrom to importedWith
+                data.has("combine_from") || data.has("combine_with") -> null
+                boolKey("night_mode") == true -> Prayer.DHUHR to Prayer.ASR
+                boolKey("night_mode") == false -> null
+                else -> combinePair(ctx)
+            }
+            if (importedPair != combinePair(ctx)) {
+                if (restoringSnapshot) {
+                    e.putBoolean("combine_migrated", true)
+                    if (importedPair == null) {
+                        e.remove("combine_from").remove("combine_with")
+                    } else {
+                        e.putString("combine_from", importedPair.first.name)
+                            .putString("combine_with", importedPair.second.name)
+                    }
+                    count++
                 } else {
-                    Protection.requestWeakening(
-                        ctx, Protection.KIND_NIGHT_OFF, "night", 0,
-                        "إيقاف وضع الدوام الليلي (من نسخة احتياطية)"
-                    ); pendingCreated++
+                    val immediate = Protection.requestCombineChange(ctx, importedPair)
+                    if (!immediate) pendingCreated++ else count++
                 }
             }
             boolKey("wake_alarm")?.let { v ->
@@ -806,8 +975,86 @@ object Store {
                     ); pendingCreated++
                 }
             }
-            for (k in listOf("rem_taraweeh", "rem_kahf", "rem_fasting", "rem_qiyam")) {
+            for (k in listOf(
+                "rem_taraweeh", "rem_kahf", "rem_fasting", "rem_qiyam",
+                "rem_suhoor", "rem_iftar", "rem_tahajjud", "rem_last_ten",
+                "mosque_mode", "mosque_vibrate", "sunnah_enabled"
+            )) {
                 boolKey(k)?.let { e.putBoolean(k, it); count++ }
+            }
+            // طريقة الحساب: المؤخِّرة معلّقة 24 ساعة
+            stringKey("calc_method")?.let { raw ->
+                val method = CalcMethod.values().firstOrNull { it.name == raw }
+                if (method != null) {
+                    if (restoringSnapshot ||
+                        Protection.methodDelayMinutes(ctx, method) <= 2
+                    ) {
+                        e.putString("calc_method", method.name); count++
+                    } else {
+                        Protection.requestWeakening(
+                            ctx, Protection.KIND_METHOD_SET, method.name, 0,
+                            "تغيير طريقة الحساب إلى ${method.arabic} (من نسخة احتياطية)"
+                        )
+                        pendingCreated++
+                    }
+                }
+            }
+            // السنن: اتحاد بمدخلات سليمة فقط
+            setKey("sunnah_done")?.let { imported ->
+                val valid = imported.filter { entry ->
+                    val parts = entry.split(":")
+                    parts.size == 2 && BackupLogic.parseDateKey(parts[0]) != null &&
+                        SunnahItem.values().any { it.name == parts[1] }
+                }.toSet()
+                e.putStringSet("sunnah_done", sunnahDoneSet(ctx) + valid); count++
+            }
+            for (prayer in Prayer.values()) {
+                intKey("iqama_${prayer.name}")?.let {
+                    e.putInt("iqama_${prayer.name}", it.coerceIn(0, 60)); count++
+                }
+                intKey("adhan_vol_${prayer.name}")?.let {
+                    e.putInt("adhan_vol_${prayer.name}", it.coerceIn(0, 100)); count++
+                }
+            }
+            // جدول التركيز: الأضعف معلّق، والأقوى فوري
+            val focusDaysImported = stringKey("focus_days")
+                ?.split(",")?.mapNotNull { it.trim().toIntOrNull() }
+                ?.filter { it in 1..7 }?.toSet()
+            val focusStartImported = intKey("focus_start_min")?.coerceIn(0, 1439)
+            val focusEndImported = intKey("focus_end_min")?.coerceIn(0, 1439)
+            if (focusDaysImported != null && focusStartImported != null &&
+                focusEndImported != null && focusDaysImported.isNotEmpty()
+            ) {
+                val weakens = FocusLogic.scheduleWeakens(
+                    focusDays(ctx), focusStartMinute(ctx), focusEndMinute(ctx),
+                    focusDaysImported, focusStartImported, focusEndImported
+                )
+                if (restoringSnapshot || !weakens) {
+                    e.putString("focus_days", focusDaysImported.sorted().joinToString(","))
+                    e.putInt("focus_start_min", focusStartImported)
+                    e.putInt("focus_end_min", focusEndImported)
+                    count++
+                } else {
+                    Protection.requestWeakening(
+                        ctx, Protection.KIND_FOCUS_SET, "focus", 0,
+                        "إضعاف جدول وضع التركيز (من نسخة احتياطية)",
+                        detail = FocusLogic.encode(
+                            focusDaysImported, focusStartImported, focusEndImported
+                        )
+                    )
+                    pendingCreated++
+                }
+            }
+            boolKey("focus_sched_on")?.let { v ->
+                if (restoringSnapshot || v || !focusScheduleEnabled(ctx)) {
+                    e.putBoolean("focus_sched_on", v); count++
+                } else {
+                    Protection.requestWeakening(
+                        ctx, Protection.KIND_FOCUS_OFF, "focus", 0,
+                        "إيقاف جدول وضع التركيز (من نسخة احتياطية)"
+                    )
+                    pendingCreated++
+                }
             }
             intKey("wird_goal")?.let {
                 e.putInt("wird_goal", it.coerceIn(33, 5000)); count++
